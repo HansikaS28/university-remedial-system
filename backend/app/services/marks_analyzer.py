@@ -257,8 +257,11 @@ class MarksAnalyzerService:
                 EligibilityCriteria.semester == student.semester
             ).first()
             min_c = crit.min_marks if crit else 40.0
+            status = MarksAnalyzerService.calculate_status(m.marks_obtained, min_c)
+            if m.status != status:
+                m.status = status
 
-            if m.status == "ELIGIBLE":
+            if status == "ELIGIBLE":
                 eligible_count += 1
             else:
                 remedial_count += 1
@@ -269,8 +272,10 @@ class MarksAnalyzerService:
                 marks_obtained=m.marks_obtained,
                 max_marks=m.max_marks,
                 min_criteria=min_c,
-                status=m.status
+                status=status
             ))
+
+        db.commit()
 
         return StudentMarksResponse(
             student_id=student.id,
