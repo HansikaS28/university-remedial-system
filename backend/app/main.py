@@ -38,9 +38,12 @@ def on_startup():
         if not user_exists:
             from app.utils.seed_data import seed_data, generate_sample_files
             seed_data()
-            generate_sample_files()
+            if settings.ENVIRONMENT.lower() != "production":
+                generate_sample_files()
     except Exception as e:
         print(f"Warning during seed: {e}")
+        if settings.ENVIRONMENT.lower() == "production":
+            raise
     finally:
         db.close()
 

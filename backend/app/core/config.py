@@ -1,6 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import field_validator
-from typing import List, Union
+from typing import List, Union, Optional
 import os
 
 backend_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     
     # Uploads - configurable or local folder
     UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", os.path.join(backend_root, "uploads"))
+    
+    # Environment mode (development / production)
+    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
+    
+    # Initial production teacher credentials (required in production when database is initialized)
+    INITIAL_TEACHER_USERNAME: Optional[str] = os.getenv("INITIAL_TEACHER_USERNAME", None)
+    INITIAL_TEACHER_PASSWORD: Optional[str] = os.getenv("INITIAL_TEACHER_PASSWORD", None)
+    INITIAL_TEACHER_EMAIL: Optional[str] = os.getenv("INITIAL_TEACHER_EMAIL", None)
     
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

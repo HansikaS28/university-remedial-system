@@ -178,6 +178,75 @@ def test_timetable_conflict_detection():
     finally:
         db.close()
 
+def test_production_seed_credential_guardrail(monkeypatch):
+    """
+    Verify that in production (ENVIRONMENT=production), seed_data() strictly requires
+    INITIAL_TEACHER_USERNAME and INITIAL_TEACHER_PASSWORD, and refuses to use demo credentials.
+    """
+    from app.core.config import settings
+    from app.utils.seed_data import seed_data
+
+    # Simulate production mode with missing credentials
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "INITIAL_TEACHER_USERNAME", None)
+    monkeypatch.setattr(settings, "INITIAL_TEACHER_PASSWORD", None)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        seed_data()
+    assert "Production startup check failed" in str(exc_info.value)
+    assert "Refusing to create default demo credentials in production" in str(exc_info.value)
+
+def test_production_seed_does_not_create_demo_students(monkeypatch):
+    """
+    Verify that in production (ENVIRONMENT=production), seed_data() creates the
+    production teacher and core subjects, but does NOT create demo students, marks,
+    or demo remedial classes.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.config import settings
+    from app.core.database import Base
+    from app.models.models import User, Student, StudentMark, Subject
+    from app.utils.seed_data import seed_data
+
+    # Use an isolated in-memory SQLite database
+    test_engine = create_engine("sqlite:///:memory:")
+    TestSession = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "INITIAL_TEACHER_USERNAME", "prod_admin")
+    monkeypatch.setattr(settings, "INITIAL_TEACHER_PASSWORD", "SuperSecureProdPass!2026")
+    monkeypatch.setattr(settings, "INITIAL_TEACHER_EMAIL", "admin@university.edu")
+    monkeypatch.setattr("app.utils.seed_data.engine", test_engine)
+    monkeypatch.setattr("app.utils.seed_data.SessionLocal", TestSession)
+
+    seed_data()
+
+    db = TestSession()
+    try:
+        # Teacher is created
+        teacher_user = db.query(User).filter(User.username == "prod_admin").first()
+        assert teacher_user is not None
+        assert teacher_user.role == "TEACHER"
+
+        # Demo teacher was NOT created
+        demo_teacher = db.query(User).filter(User.username == "teacher").first()
+        assert demo_teacher is None
+
+        # Core subjects are initialized
+        subjects = db.query(Subject).all()
+        assert len(subjects) >= 4
+
+        # ZERO demo students or student marks created in production
+        student_count = db.query(Student).count()
+        assert student_count == 0
+
+        marks_count = db.query(StudentMark).count()
+        assert marks_count == 0
+    finally:
+        db.close()
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])
 

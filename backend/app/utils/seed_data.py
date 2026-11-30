@@ -3,6 +3,7 @@ import pandas as pd
 from datetime import datetime
 from app.core.database import engine, Base, SessionLocal
 from app.core.security import get_password_hash
+from app.core.config import settings
 from app.models.models import (
     User, Teacher, Student, Subject, EligibilityCriteria,
     StudentMark, RemedialClass, RemedialEnrollment, MarksheetUpload
@@ -22,12 +23,30 @@ def seed_data():
 
     try:
         # 1. Create Teacher
-        teacher_user = db.query(User).filter(User.username == "teacher").first()
+        is_production = settings.ENVIRONMENT.lower() == "production"
+
+        if is_production:
+            teacher_username = settings.INITIAL_TEACHER_USERNAME
+            teacher_password = settings.INITIAL_TEACHER_PASSWORD
+            teacher_email = settings.INITIAL_TEACHER_EMAIL or "teacher@university.edu"
+
+            if not teacher_username or not teacher_password:
+                raise RuntimeError(
+                    "Production startup check failed: INITIAL_TEACHER_USERNAME and INITIAL_TEACHER_PASSWORD "
+                    "environment variables must be set for initial production deployment. "
+                    "Refusing to create default demo credentials in production."
+                )
+        else:
+            teacher_username = settings.INITIAL_TEACHER_USERNAME or "teacher"
+            teacher_password = settings.INITIAL_TEACHER_PASSWORD or "teacher@123"
+            teacher_email = settings.INITIAL_TEACHER_EMAIL or "teacher@university.edu"
+
+        teacher_user = db.query(User).filter(User.username == teacher_username).first()
         if not teacher_user:
             teacher_user = User(
-                username="teacher",
-                email="teacher@university.edu",
-                hashed_password=get_password_hash("teacher@123"),
+                username=teacher_username,
+                email=teacher_email,
+                hashed_password=get_password_hash(teacher_password),
                 role="TEACHER",
                 is_active=True
             )
@@ -71,7 +90,14 @@ def seed_data():
                 db.flush()
             subject_objs[code] = sub
 
-        # 3. Create Students and Marks
+        # In production, do not create demo students, demo marks, or demo remedial classes.
+        # Production starts with an empty student roster for real teacher marksheet uploads.
+        if is_production:
+            db.commit()
+            print("Production initial database setup completed (Teacher and core subjects initialized).")
+            return
+
+        # 3. Create Students and Marks (Local Development / Demo Only)
         demo_students = [
             {
                 "usn": "1AB23CS001",
