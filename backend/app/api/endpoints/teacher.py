@@ -119,29 +119,50 @@ def list_students(
         query = query.filter((Student.usn.ilike(search_term)) | (Student.name.ilike(search_term)))
 
     students = query.all()
+
+    # Load active criteria map for the semester to guarantee single source of truth
+    criteria_list = db.query(EligibilityCriteria).filter(EligibilityCriteria.semester == semester).all()
+    criteria_map = {c.subject_id: c.min_marks for c in criteria_list}
+
     results = []
 
     for s in students:
-        # Load marks
-        marks_q = db.query(StudentMark).join(Subject).filter(StudentMark.student_id == s.id)
+        marks_list = []
+        for m in s.marks:
+            min_c = criteria_map.get(m.subject_id, 40.0)
+            # Use canonical MarksAnalyzerService eligibility function
+            eval_status = MarksAnalyzerService.calculate_status(m.marks_obtained, min_c)
+            if m.status != eval_status:
+                m.status = eval_status
+
+            marks_list.append({
+                "subject_code": m.subject.code,
+                "subject_name": m.subject.name,
+                "marks_obtained": m.marks_obtained,
+                "max_marks": m.max_marks,
+                "min_criteria": min_c,
+                "status": eval_status
+            })
+
+        # Calculate remedial count strictly from the unified per-subject evaluated status
+        remedial_count = sum(1 for m in marks_list if m["status"] == "REMEDIAL REQUIRED")
+        is_eligible = (remedial_count == 0 and len(marks_list) > 0)
+
+        # Apply optional filtering by subject or status
         if subject:
-            marks_q = marks_q.filter(Subject.code == subject.upper())
+            sub_matches = any(
+                subject.lower() in m["subject_code"].lower() or subject.lower() in m["subject_name"].lower()
+                for m in marks_list
+            )
+            if not sub_matches:
+                continue
+
         if status:
-            marks_q = marks_q.filter(StudentMark.status == status.upper())
-
-        marks = marks_q.all()
-        if (subject or status) and not marks:
-            continue
-
-        marks_list = [{
-            "subject_code": m.subject.code,
-            "subject_name": m.subject.name,
-            "marks_obtained": m.marks_obtained,
-            "max_marks": m.max_marks,
-            "status": m.status
-        } for m in s.marks]
-
-        remedial_count = sum(1 for m in s.marks if m.status == "REMEDIAL REQUIRED")
+            status_upper = status.upper().strip()
+            if status_upper == "ELIGIBLE" and not is_eligible:
+                continue
+            elif status_upper == "REMEDIAL REQUIRED" and is_eligible:
+                continue
 
         results.append({
             "id": s.id,
@@ -151,9 +172,10 @@ def list_students(
             "semester": s.semester,
             "marks": marks_list,
             "remedial_count": remedial_count,
-            "is_eligible": remedial_count == 0 and len(s.marks) > 0
+            "is_eligible": is_eligible
         })
 
+    db.commit()
     return results
 
 @router.get("/remedial-lists", response_model=List[SubjectRemedialList])

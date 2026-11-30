@@ -214,14 +214,18 @@ export const StudentDashboard: React.FC = () => {
                     <td className="px-5 py-3.5 text-center text-slate-500 font-medium">
                       {m.min_criteria} marks
                     </td>
-                    <td className="px-5 py-3.5 text-center">
-                      <span
-                        className={`inline-block px-3 py-1 rounded-full text-[11px] font-bold ${
-                          isRem ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'
-                        }`}
-                      >
-                        {m.status}
-                      </span>
+                    <td className="px-5 py-3.5 text-center whitespace-nowrap">
+                      {isRem ? (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800 border border-red-200 shadow-sm">
+                          <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" aria-hidden="true" />
+                          <span>REMEDIAL REQUIRED</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-sm">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                          <span>ELIGIBLE</span>
+                        </span>
+                      )}
                     </td>
                   </tr>
                 );

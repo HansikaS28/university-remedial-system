@@ -7,6 +7,8 @@ import {
   Search,
   Filter,
   AlertCircle,
+  AlertTriangle,
+  CheckCircle,
   Calendar,
   ArrowRight,
   TrendingDown
@@ -53,10 +55,26 @@ export const RemedialLists: React.FC = () => {
     fetchLists();
   }, []);
 
-  const handleExport = (format: 'excel' | 'pdf') => {
-    const subjectParam = activeTab !== 'ALL' ? `&subject=${activeTab}` : '';
-    const url = `/api/v1/teacher/export/${format}?semester=5${subjectParam}`;
-    window.open(url, '_blank');
+  const handleExport = async (format: 'excel' | 'pdf') => {
+    try {
+      const subjectParam = activeTab !== 'ALL' ? `&subject=${activeTab}` : '';
+      const endpoint = `/teacher/export/${format}?semester=5${subjectParam}`;
+      const res = await api.get(endpoint, { responseType: 'blob' });
+      const mime = format === 'excel'
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : 'application/pdf';
+      const blob = new Blob([res.data], { type: mime });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = `Remedial_Students_${activeTab}_Sem_5.${format === 'excel' ? 'xlsx' : 'pdf'}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err) {
+      console.error('Failed to export remedial list', err);
+    }
   };
 
   const allRemedialStudents = lists.flatMap((l) =>
@@ -182,57 +200,94 @@ export const RemedialLists: React.FC = () => {
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-slate-600 uppercase font-semibold border-b border-slate-200">
+            <thead className="bg-slate-50 text-slate-700 uppercase font-semibold border-b border-slate-200 tracking-wider">
               <tr>
-                <th className="px-5 py-3">USN</th>
-                <th className="px-5 py-3">Student Name</th>
-                <th className="px-5 py-3">Department</th>
-                <th className="px-5 py-3">Remedial Subject</th>
-                <th className="px-5 py-3 text-center">Marks Obtained</th>
-                <th className="px-5 py-3 text-center">Passing Criteria</th>
-                <th className="px-5 py-3 text-center">Deficit</th>
-                <th className="px-5 py-3 text-center">Intervention</th>
+                <th className="px-5 py-3.5 text-left">USN</th>
+                <th className="px-5 py-3.5 text-left">Student Name</th>
+                <th className="px-5 py-3.5 text-left">Department</th>
+                <th className="px-5 py-3.5 text-left">Remedial Subject</th>
+                <th className="px-5 py-3.5 text-center">Marks Obtained</th>
+                <th className="px-5 py-3.5 text-center">Passing Criteria</th>
+                <th className="px-5 py-3.5 text-center">Deficit</th>
+                <th className="px-5 py-3.5 text-center">Intervention</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="px-5 py-10 text-center text-slate-400">
-                    Loading remedial rosters...
+                  <td colSpan={8} className="px-5 py-12 text-center text-slate-400">
+                    <div className="flex flex-col items-center justify-center space-y-2">
+                      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-600"></div>
+                      <span className="text-xs font-medium">Loading remedial rosters...</span>
+                    </div>
                   </td>
                 </tr>
               ) : filteredStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-5 py-10 text-center text-slate-400">
-                    No students require remedial classes for this selection.
+                  <td colSpan={8} className="px-5 py-12 text-center text-slate-400">
+                    <div className="flex flex-col items-center justify-center space-y-2">
+                      <Users className="w-8 h-8 text-slate-300" />
+                      <span className="text-sm font-semibold text-slate-600">No Remedial Students Found</span>
+                      <span className="text-xs text-slate-400">All students have met or exceeded the passing criteria for this selection.</span>
+                    </div>
                   </td>
                 </tr>
               ) : (
-                filteredStudents.map((s, idx) => (
-                  <tr key={`${s.student_id}-${s.subject_code}-${idx}`} className="hover:bg-slate-50/70 transition">
-                    <td className="px-5 py-3.5 font-mono font-bold text-slate-900">{s.usn}</td>
-                    <td className="px-5 py-3.5 font-medium text-slate-800">{s.name}</td>
-                    <td className="px-5 py-3.5 text-slate-500">{s.department} (Sem {s.semester})</td>
-                    <td className="px-5 py-3.5 font-semibold text-slate-800">{s.subject_code}</td>
-                    <td className="px-5 py-3.5 text-center font-bold text-red-600">
-                      {s.marks_obtained} / 50
-                    </td>
-                    <td className="px-5 py-3.5 text-center font-medium text-slate-500">
-                      {s.min_criteria} marks
-                    </td>
-                    <td className="px-5 py-3.5 text-center">
-                      <span className="inline-flex items-center space-x-0.5 text-xs font-bold text-red-600 bg-red-50 px-2 py-0.5 rounded border border-red-200">
-                        <TrendingDown className="w-3 h-3" />
-                        <span>-{s.deficit}</span>
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5 text-center">
-                      <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-800">
-                        REMEDIAL REQUIRED
-                      </span>
-                    </td>
-                  </tr>
-                ))
+                filteredStudents.map((s, idx) => {
+                  const passingCriteria = s.min_criteria ?? 40;
+                  const marksObtained = s.marks_obtained ?? 0;
+                  // Deficit = Passing Criteria - Marks Obtained
+                  const calculatedDeficit = Math.max(0, Math.round((passingCriteria - marksObtained) * 100) / 100);
+
+                  return (
+                    <tr
+                      key={`${s.student_id}-${s.subject_code}-${idx}`}
+                      className="hover:bg-slate-50/80 transition-colors"
+                    >
+                      <td className="px-5 py-3.5 font-mono font-bold text-slate-900 whitespace-nowrap">
+                        {s.usn}
+                      </td>
+                      <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">
+                        {s.name}
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-500 whitespace-nowrap">
+                        {s.department} <span className="text-slate-400 text-xs">(Sem {s.semester})</span>
+                      </td>
+                      <td className="px-5 py-3.5 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="px-2.5 py-0.5 rounded-md font-bold text-xs bg-slate-100 text-slate-800 border border-slate-200">
+                            {s.subject_code}
+                          </span>
+                          {s.subject_name && s.subject_name !== s.subject_code && (
+                            <span className="text-xs text-slate-500 hidden sm:inline">
+                              {s.subject_name}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5 text-center whitespace-nowrap">
+                        <span className="font-mono font-bold text-red-600 bg-red-50/80 px-2.5 py-1 rounded border border-red-200">
+                          {marksObtained} / 50
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5 text-center font-medium text-slate-600 whitespace-nowrap">
+                        <span className="font-mono">{passingCriteria} marks</span>
+                      </td>
+                      <td className="px-5 py-3.5 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 shadow-sm">
+                          <TrendingDown className="w-3.5 h-3.5 text-rose-500 shrink-0" aria-hidden="true" />
+                          <span className="font-mono font-bold">{calculatedDeficit} marks</span>
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5 text-center whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800 border border-red-200 shadow-sm">
+                          <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" aria-hidden="true" />
+                          <span>REMEDIAL REQUIRED</span>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

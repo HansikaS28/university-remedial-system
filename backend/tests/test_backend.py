@@ -1,5 +1,12 @@
 import pytest
 import os
+import sys
+
+# Ensure backend root is in sys.path
+backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if backend_dir not in sys.path:
+    sys.path.insert(0, backend_dir)
+
 from fastapi.testclient import TestClient
 from app.main import app
 from app.services.marks_analyzer import MarksAnalyzerService
@@ -70,11 +77,13 @@ def test_teacher_dashboard_api(client):
     assert len(data["subject_breakdown"]) >= 4
 
 def test_student_dashboard_and_schedule(client):
-    # Student 1AB23CS001 (Rahul) has remedial in DBMS (18) and ADA (16)
+    # Student 1AB23CS001 (Aarav Sharma)
+    # Current marks: DBMS: 45 (Eligible), CN: 28 (Remedial), ADA: 16 (Remedial), AI: 28 (Eligible), Mathematics: 32 (Remedial)
     login_resp = client.post("/api/v1/auth/login", json={
         "username": "1AB23CS001",
         "password": "1ab23cs001@123"
     })
+    assert login_resp.status_code == 200
     token = login_resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -83,7 +92,7 @@ def test_student_dashboard_and_schedule(client):
     assert dash_resp.status_code == 200
     dash_data = dash_resp.json()
     assert dash_data["usn"] == "1AB23CS001"
-    assert dash_data["remedial_count"] >= 1
+    assert dash_data["remedial_count"] == 3
     assert dash_data["is_fully_eligible"] is False
 
     # Marks table
@@ -91,10 +100,11 @@ def test_student_dashboard_and_schedule(client):
     assert marks_resp.status_code == 200
     marks_data = marks_resp.json()
     statuses = {m["subject_code"]: m["status"] for m in marks_data}
-    assert statuses.get("DBMS") == "REMEDIAL REQUIRED"
+    assert statuses.get("DBMS") == "ELIGIBLE"
+    assert statuses.get("CN") == "REMEDIAL REQUIRED"
     assert statuses.get("ADA") == "REMEDIAL REQUIRED"
-    assert statuses.get("CN") == "ELIGIBLE"
     assert statuses.get("AI") == "ELIGIBLE"
+    assert statuses.get("Mathematics") == "REMEDIAL REQUIRED"
 
     # Schedule
     sched_resp = client.get("/api/v1/student/schedule", headers=headers)
@@ -167,3 +177,7 @@ def test_timetable_conflict_detection():
         assert no_conflict.has_conflict is False
     finally:
         db.close()
+
+if __name__ == "__main__":
+    pytest.main(["-v", __file__])
+

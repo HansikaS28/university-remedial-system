@@ -67,6 +67,9 @@ interface StudentRecord {
   is_eligible: boolean;
 }
 
+// Unified eligibility checker to guarantee badge count and subject tag color never disagree
+export const isSubjectRemedial = (status?: string): boolean => status === 'REMEDIAL REQUIRED';
+
 export const TeacherDashboard: React.FC = () => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [students, setStudents] = useState<StudentRecord[]>([]);
@@ -100,9 +103,25 @@ export const TeacherDashboard: React.FC = () => {
     fetchDashboardData();
   }, [search, selectedSubject, selectedStatus]);
 
-  const handleExport = (type: 'excel' | 'pdf') => {
-    const url = `/api/v1/teacher/export/${type}?semester=5${selectedSubject ? `&subject=${selectedSubject}` : ''}`;
-    window.open(url, '_blank');
+  const handleExport = async (type: 'excel' | 'pdf') => {
+    try {
+      const endpoint = `/teacher/export/${type}?semester=5${selectedSubject ? `&subject=${selectedSubject}` : ''}`;
+      const res = await api.get(endpoint, { responseType: 'blob' });
+      const mime = type === 'excel'
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : 'application/pdf';
+      const blob = new Blob([res.data], { type: mime });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = `Remedial_Students_List_Sem_5.${type === 'excel' ? 'xlsx' : 'pdf'}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err) {
+      console.error('Failed to export remedial list', err);
+    }
   };
 
   if (loading && !stats) {
@@ -331,46 +350,51 @@ export const TeacherDashboard: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                students.map((student) => (
-                  <tr key={student.id} className="hover:bg-slate-50/70 transition">
-                    <td className="px-5 py-3.5 font-mono font-bold text-slate-900">{student.usn}</td>
-                    <td className="px-5 py-3.5 font-medium text-slate-800">{student.name}</td>
-                    <td className="px-5 py-3.5 text-slate-500">{student.department} (Sem {student.semester})</td>
-                    <td className="px-5 py-3.5">
-                      <div className="flex flex-wrap gap-1.5">
-                        {student.marks.map((m) => {
-                          const isRem = m.status === 'REMEDIAL REQUIRED';
-                          return (
-                            <span
-                              key={m.subject_code}
-                              className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium border ${
-                                isRem
-                                  ? 'bg-red-50 text-red-700 border-red-200'
-                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              }`}
-                            >
-                              <span>{m.subject_code}:</span>
-                              <b>{m.marks_obtained}/{m.max_marks}</b>
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </td>
-                    <td className="px-5 py-3.5 text-center">
-                      {student.is_eligible ? (
-                        <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
-                          <CheckCircle className="w-3.5 h-3.5" />
-                          <span>Eligible</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          <span>Remedial ({student.remedial_count})</span>
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                students.map((student) => {
+                  const failedSubjectsCount = student.marks.filter((m) => isSubjectRemedial(m.status)).length;
+                  const isEligible = student.is_eligible && failedSubjectsCount === 0;
+
+                  return (
+                    <tr key={student.id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="px-5 py-3.5 font-mono font-bold text-slate-900 whitespace-nowrap">{student.usn}</td>
+                      <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">{student.name}</td>
+                      <td className="px-5 py-3.5 text-slate-500 whitespace-nowrap">{student.department} (Sem {student.semester})</td>
+                      <td className="px-5 py-3.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          {student.marks.map((m) => {
+                            const isRem = isSubjectRemedial(m.status);
+                            return (
+                              <span
+                                key={m.subject_code}
+                                className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded text-xs font-medium border ${
+                                  isRem
+                                    ? 'bg-red-50 text-red-700 border-red-200 shadow-xs'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200 shadow-xs'
+                                }`}
+                              >
+                                <span className="font-semibold">{m.subject_code}:</span>
+                                <b>{m.marks_obtained}/{m.max_marks}</b>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5 text-center whitespace-nowrap">
+                        {isEligible ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-sm">
+                            <CheckCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                            <span>ELIGIBLE</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800 border border-red-200 shadow-sm">
+                            <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" aria-hidden="true" />
+                            <span>REMEDIAL ({failedSubjectsCount})</span>
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

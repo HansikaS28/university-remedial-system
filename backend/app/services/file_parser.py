@@ -6,9 +6,6 @@ import pandas as pd
 from app.schemas.schemas import ExtractedRecord, MarksheetPreviewResponse
 
 USN_PATTERN = re.compile(r'\b[0-9][A-Z]{2}[0-9]{2}[A-Z]{2}[0-9]{3}\b', re.IGNORECASE)
-USN_FALLBACK_PATTERN = re.compile(r'\b(?:USN|ID)?[0-9A-Z]{6,12}\b', re.IGNORECASE)
-
-KNOWN_SUBJECT_KEYWORDS = ["DBMS", "CN", "ADA", "AI", "OS", "MATHS", "SE", "ML", "WEB", "IOT", "CLOUD"]
 
 def normalize_key(k: str) -> str:
     return re.sub(r'[^a-zA-Z0-9]', '', str(k)).upper()
@@ -30,105 +27,201 @@ class FileParserService:
 
     @staticmethod
     def _parse_dataframe(df: pd.DataFrame, filename: str, file_type: str) -> MarksheetPreviewResponse:
-        # Strip string columns
         df = df.dropna(how='all')
         df.columns = [str(c).strip() for c in df.columns]
 
-        # Identify USN column
         usn_col = None
         name_col = None
+        subject_col = None
+        marks_col = None
         dept_col = None
         sem_col = None
 
         for col in df.columns:
             norm = normalize_key(col)
-            if 'USN' in norm or 'REGNO' in norm or 'ROLL' in norm or 'STUDENTID' in norm:
+            if norm in ['USN', 'REGNO', 'ROLL', 'ROLLNO', 'STUDENTID', 'ID'] or ('USN' in norm and 'NAME' not in norm):
                 usn_col = col
-            elif 'NAME' in norm or 'STUDENTNAME' in norm:
+            elif norm in ['STUDENTNAME', 'NAME', 'CANDIDATENAME', 'FULLNAME'] or ('NAME' in norm and 'SUBJECT' not in norm and 'COURSE' not in norm):
                 name_col = col
-            elif 'DEPT' in norm or 'DEPARTMENT' in norm or 'BRANCH' in norm:
+            elif norm in ['SUBJECT', 'COURSE', 'SUBJECTNAME', 'COURSENAME', 'PAPER', 'SUB', 'DISCIPLINE'] or (('SUBJECT' in norm or 'COURSE' in norm) and 'MARK' not in norm):
+                subject_col = col
+            elif norm in ['MARKS', 'MARK', 'SCORE', 'MARKSOBTAINED', 'TOTALMARKS', 'OBTAINEDMARKS', 'RESULT'] or ('MARK' in norm or 'SCORE' in norm):
+                marks_col = col
+            elif ('DEPT' in norm or 'DEPARTMENT' in norm or 'BRANCH' in norm) and norm not in ['SUBJECT', 'COURSE']:
                 dept_col = col
             elif 'SEM' in norm or 'SEMESTER' in norm:
                 sem_col = col
 
-        # If USN or Name not detected by header, check first columns
+        # Fallback if USN/Name not detected by header name
         if not usn_col and len(df.columns) > 0:
             usn_col = df.columns[0]
-        if not name_col and len(df.columns) > 1:
+        if not name_col and len(df.columns) > 1 and df.columns[1] != subject_col and df.columns[1] != marks_col:
             name_col = df.columns[1]
 
-        metadata_cols = {usn_col, name_col, dept_col, sem_col}
-        subject_cols = [c for c in df.columns if c not in metadata_cols and not c.lower().startswith('unnamed')]
-
         records: List[ExtractedRecord] = []
-        seen_usns = set()
+        seen_student_subject_pairs = set()
         has_errors = False
         error_summary = []
+        detected_subjects_set = set()
+        detected_subjects_order = []
 
-        for idx, row in df.iterrows():
-            usn_val = str(row[usn_col]).strip() if usn_col and pd.notna(row[usn_col]) else ""
-            name_val = str(row[name_col]).strip() if name_col and pd.notna(row[name_col]) else ""
-            dept_val = str(row[dept_col]).strip() if dept_col and pd.notna(row[dept_col]) else "Computer Science"
-            
-            try:
-                sem_val = int(row[sem_col]) if sem_col and pd.notna(row[sem_col]) else 5
-            except Exception:
-                sem_val = 5
-
-            val_errors = []
-            if not usn_val or usn_val.lower() == 'nan':
-                val_errors.append(f"Row {idx+1}: Missing USN")
-            
-            if not name_val or name_val.lower() == 'nan':
-                val_errors.append(f"Row {idx+1}: Missing student name")
-
-            usn_upper = usn_val.upper()
-            is_dup = usn_upper in seen_usns
-            if is_dup:
-                val_errors.append(f"Row {idx+1}: Duplicate USN '{usn_upper}'")
-            elif usn_upper:
-                seen_usns.add(usn_upper)
-
-            marks_dict = {}
-            for sub_col in subject_cols:
-                raw_mark = row[sub_col]
-                sub_name = str(sub_col).strip().upper()
+        # Case A: Row-based Format (USN, Student Name, Subject, Marks)
+        if subject_col and marks_col:
+            for idx, row in df.iterrows():
+                usn_val = str(row[usn_col]).strip() if usn_col and pd.notna(row[usn_col]) else ""
+                name_val = str(row[name_col]).strip() if name_col and pd.notna(row[name_col]) else ""
+                dept_val = str(row[dept_col]).strip() if dept_col and pd.notna(row[dept_col]) else "Computer Science"
+                
                 try:
-                    if pd.isna(raw_mark) or str(raw_mark).strip() == '':
-                        m_val = 0.0
+                    sem_val = int(row[sem_col]) if sem_col and pd.notna(row[sem_col]) else 5
+                except Exception:
+                    sem_val = 5
+
+                val_errors = []
+                if not usn_val or usn_val.lower() == 'nan':
+                    val_errors.append(f"Row {idx+1}: Missing USN")
+                
+                if not name_val or name_val.lower() == 'nan':
+                    val_errors.append(f"Row {idx+1}: Missing student name")
+
+                # Extract Subject as clean string
+                raw_subject = row[subject_col]
+                if pd.isna(raw_subject) or str(raw_subject).strip() == '' or str(raw_subject).strip().lower() == 'nan':
+                    subject_val = "Unknown Subject"
+                    val_errors.append(f"Row {idx+1}: Missing subject name")
+                else:
+                    subject_val = str(raw_subject).strip()
+
+                if subject_val and subject_val != "Unknown Subject" and subject_val not in detected_subjects_set:
+                    detected_subjects_set.add(subject_val)
+                    detected_subjects_order.append(subject_val)
+
+                # Extract Marks as numeric float
+                raw_mark = row[marks_col]
+                try:
+                    if pd.isna(raw_mark) or str(raw_mark).strip() == '' or str(raw_mark).strip().lower() == 'nan':
+                        marks_val = 0.0
+                        val_errors.append(f"Row {idx+1}: Missing marks for {subject_val}")
                     else:
-                        m_val = float(raw_mark)
-                        if m_val < 0 or m_val > 100:
-                            val_errors.append(f"Mark for {sub_name} ({m_val}) is outside range 0-100")
-                    marks_dict[sub_name] = m_val
+                        marks_val = float(raw_mark)
+                        if marks_val < 0 or marks_val > 100:
+                            val_errors.append(f"Row {idx+1}: Marks ({marks_val}) in {subject_val} outside range 0-100")
                 except ValueError:
-                    val_errors.append(f"Invalid non-numeric mark '{raw_mark}' in subject {sub_name}")
-                    marks_dict[sub_name] = 0.0
+                    marks_val = 0.0
+                    val_errors.append(f"Row {idx+1}: Invalid non-numeric marks '{raw_mark}' in {subject_val}")
 
-            if val_errors:
-                has_errors = True
-                error_summary.extend(val_errors)
+                # DUPLICATE VALIDATION:
+                # Repeated USNs across DIFFERENT subjects are VALID.
+                # Only flag duplicate when the SAME USN AND SAME subject combination occurs more than once.
+                usn_upper = usn_val.upper()
+                sub_upper = subject_val.upper()
+                pair_key = (usn_upper, sub_upper)
+                is_dup = pair_key in seen_student_subject_pairs
 
-            records.append(ExtractedRecord(
-                usn=usn_upper if usn_upper else f"UNKNOWN_{idx+1}",
-                name=name_val if name_val else f"Student {idx+1}",
-                department=dept_val,
-                semester=sem_val,
-                marks=marks_dict,
-                is_duplicate=is_dup,
-                validation_errors=val_errors
-            ))
+                if is_dup:
+                    val_errors.append(f"Row {idx+1}: Duplicate record for USN '{usn_upper}' and subject '{subject_val}'")
+                elif usn_upper and sub_upper:
+                    seen_student_subject_pairs.add(pair_key)
 
-        detected_subjects = [str(c).strip().upper() for c in subject_cols]
+                if val_errors:
+                    has_errors = True
+                    error_summary.extend(val_errors)
+
+                # Default criteria threshold comparison (40 marks)
+                status = "ELIGIBLE" if marks_val >= 40.0 else "REMEDIAL REQUIRED"
+
+                records.append(ExtractedRecord(
+                    usn=usn_upper if usn_upper else f"UNKNOWN_{idx+1}",
+                    name=name_val if name_val else f"Student {idx+1}",
+                    subject=subject_val,
+                    marks=marks_val,
+                    department=dept_val,
+                    semester=sem_val,
+                    is_duplicate=is_dup,
+                    validation_errors=val_errors,
+                    status=status
+                ))
+
+        # Case B: Wide Format (USN, Student Name, DBMS, CN, ADA, AI...)
+        else:
+            metadata_cols = {usn_col, name_col, dept_col, sem_col}
+            subject_cols = [c for c in df.columns if c not in metadata_cols and not c.lower().startswith('unnamed')]
+            detected_subjects_order = [str(c).strip() for c in subject_cols]
+
+            for idx, row in df.iterrows():
+                usn_val = str(row[usn_col]).strip() if usn_col and pd.notna(row[usn_col]) else ""
+                name_val = str(row[name_col]).strip() if name_col and pd.notna(row[name_col]) else ""
+                dept_val = str(row[dept_col]).strip() if dept_col and pd.notna(row[dept_col]) else "Computer Science"
+                
+                try:
+                    sem_val = int(row[sem_col]) if sem_col and pd.notna(row[sem_col]) else 5
+                except Exception:
+                    sem_val = 5
+
+                usn_upper = usn_val.upper()
+
+                for sub_col in subject_cols:
+                    sub_name = str(sub_col).strip()
+                    raw_mark = row[sub_col]
+                    val_errors = []
+
+                    if not usn_val or usn_val.lower() == 'nan':
+                        val_errors.append(f"Row {idx+1}: Missing USN")
+                    if not name_val or name_val.lower() == 'nan':
+                        val_errors.append(f"Row {idx+1}: Missing student name")
+
+                    try:
+                        if pd.isna(raw_mark) or str(raw_mark).strip() == '':
+                            marks_val = 0.0
+                        else:
+                            marks_val = float(raw_mark)
+                            if marks_val < 0 or marks_val > 100:
+                                val_errors.append(f"Marks ({marks_val}) in {sub_name} outside 0-100")
+                    except ValueError:
+                        marks_val = 0.0
+                        val_errors.append(f"Invalid non-numeric marks '{raw_mark}' in {sub_name}")
+
+                    pair_key = (usn_upper, sub_name.upper())
+                    is_dup = pair_key in seen_student_subject_pairs
+                    if is_dup:
+                        val_errors.append(f"Duplicate entry for USN '{usn_upper}' and subject '{sub_name}'")
+                    elif usn_upper:
+                        seen_student_subject_pairs.add(pair_key)
+
+                    if val_errors:
+                        has_errors = True
+                        error_summary.extend(val_errors)
+
+                    status = "ELIGIBLE" if marks_val >= 40.0 else "REMEDIAL REQUIRED"
+
+                    records.append(ExtractedRecord(
+                        usn=usn_upper if usn_upper else f"UNKNOWN_{idx+1}",
+                        name=name_val if name_val else f"Student {idx+1}",
+                        subject=sub_name,
+                        marks=marks_val,
+                        department=dept_val,
+                        semester=sem_val,
+                        is_duplicate=is_dup,
+                        validation_errors=val_errors,
+                        status=status
+                    ))
+
+        unique_students = len(set(r.usn for r in records if r.usn and not r.usn.startswith("UNKNOWN")))
+        if unique_students == 0 and len(records) > 0:
+            unique_students = len(records)
+
+        default_criteria = {sub: 40.0 for sub in detected_subjects_order}
 
         return MarksheetPreviewResponse(
             filename=filename,
             file_type=file_type,
-            detected_subjects=detected_subjects,
+            detected_subjects=detected_subjects_order,
             total_records=len(records),
+            unique_students=unique_students,
             records=records,
             has_errors=has_errors,
-            error_summary=list(set(error_summary))[:10]
+            error_summary=list(set(error_summary))[:10],
+            default_criteria=default_criteria
         )
 
     @staticmethod
@@ -148,8 +241,6 @@ class FileParserService:
     def _parse_docx(file_path: str, filename: str) -> MarksheetPreviewResponse:
         import docx
         doc = docx.Document(file_path)
-        
-        # Check if tables exist
         if not doc.tables:
             raise ValueError("The Word document does not contain any mark tables.")
 
@@ -185,14 +276,12 @@ class FileParserService:
                                 rows.append([str(c).strip() if c else "" for c in r])
                     else:
                         for r in table:
-                            # Skip if header repeated
                             if [str(c).strip() if c else "" for c in r] == headers:
                                 continue
                             if any(r):
                                 rows.append([str(c).strip() if c else "" for c in r])
 
         if not rows or not headers:
-            # Fallback to plain text regex extraction if no table was found
             return FileParserService._parse_pdf_text_fallback(file_path, filename)
 
         df = pd.DataFrame(rows, columns=headers)
@@ -208,7 +297,6 @@ class FileParserService:
                 if txt:
                     text_lines.extend(txt.splitlines())
 
-        # Look for lines containing USN and numbers
         records = []
         detected_subjects = ["DBMS", "CN", "ADA", "AI"]
         for idx, line in enumerate(text_lines):
@@ -216,33 +304,33 @@ class FileParserService:
             if usn_match:
                 usn = usn_match.group(0).upper()
                 parts = line.split()
-                # Find numbers in line
                 numbers = [float(p) for p in parts if re.match(r'^\d+(\.\d+)?$', p)]
-                marks_dict = {}
                 for i, sub in enumerate(detected_subjects):
-                    marks_dict[sub] = numbers[i] if i < len(numbers) else 25.0
-                
-                # Estimate name from parts between USN and numbers
-                name = f"Student {len(records)+1}"
-                records.append(ExtractedRecord(
-                    usn=usn,
-                    name=name,
-                    department="Computer Science",
-                    semester=5,
-                    marks=marks_dict,
-                    is_duplicate=False,
-                    validation_errors=[]
-                ))
+                    mark_v = numbers[i] if i < len(numbers) else 25.0
+                    records.append(ExtractedRecord(
+                        usn=usn,
+                        name=f"Student {len(records)//4 + 1}",
+                        subject=sub,
+                        marks=mark_v,
+                        department="Computer Science",
+                        semester=5,
+                        is_duplicate=False,
+                        validation_errors=[],
+                        status="ELIGIBLE" if mark_v >= 20.0 else "REMEDIAL REQUIRED"
+                    ))
 
         if not records:
             raise ValueError("Could not extract student records from the provided PDF. Please ensure tabular structure.")
 
+        unique_students = len(set(r.usn for r in records))
         return MarksheetPreviewResponse(
             filename=filename,
             file_type="pdf",
             detected_subjects=detected_subjects,
             total_records=len(records),
+            unique_students=unique_students,
             records=records,
             has_errors=False,
-            error_summary=[]
+            error_summary=[],
+            default_criteria={s: 40.0 for s in detected_subjects}
         )

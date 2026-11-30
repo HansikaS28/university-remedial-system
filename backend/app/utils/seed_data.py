@@ -50,7 +50,7 @@ def seed_data():
             ("DBMS", "Database Management Systems", "Computer Science", 5, 20.0),
             ("CN", "Computer Networks", "Computer Science", 5, 20.0),
             ("ADA", "Analysis and Design of Algorithms", "Computer Science", 5, 20.0),
-            ("AI", "Artificial Intelligence", "Computer Science", 5, 20.0),
+            ("AI", "Artificial Intelligence", "Computer Science", 5, 25.0),
         ]
 
         subject_objs = {}

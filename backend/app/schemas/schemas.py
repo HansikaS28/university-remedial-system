@@ -83,26 +83,31 @@ class EligibilityCriteriaResponse(BaseModel):
 class ExtractedRecord(BaseModel):
     usn: str
     name: str
+    subject: str = ""
+    marks: float = 0.0
     department: Optional[str] = "Computer Science"
     semester: Optional[int] = 5
-    marks: Dict[str, float] # e.g. {"DBMS": 18.0, "CN": 25.0, "ADA": 16.0, "AI": 28.0}
     is_duplicate: bool = False
     validation_errors: List[str] = []
+    status: Optional[str] = None
+    marks_dict: Optional[Dict[str, float]] = None
 
 class MarksheetPreviewResponse(BaseModel):
     filename: str
     file_type: str
     detected_subjects: List[str]
     total_records: int
+    unique_students: int = 0
     records: List[ExtractedRecord]
     has_errors: bool
     error_summary: List[str] = []
+    default_criteria: Dict[str, float] = {}
 
 class ConfirmMarksheetRequest(BaseModel):
     filename: str
     file_type: str
     records: List[ExtractedRecord]
-    criteria: Dict[str, float] # subject_code -> min_marks
+    criteria: Dict[str, float] # subject_name -> min_marks
 
 # Marks Analysis & Segregation
 class StudentSubjectMarkDetail(BaseModel):

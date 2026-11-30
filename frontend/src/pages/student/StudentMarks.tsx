@@ -113,16 +113,16 @@ export const StudentMarks: React.FC = () => {
                       </div>
                     </td>
 
-                    <td className="px-6 py-4 text-center">
+                    <td className="px-6 py-4 text-center whitespace-nowrap">
                       {isRem ? (
-                        <span className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-red-100 text-red-800 border border-red-200">
-                          <AlertTriangle className="w-3.5 h-3.5 text-red-600" />
-                          <span>Remedial Required</span>
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800 border border-red-200 shadow-sm">
+                          <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" aria-hidden="true" />
+                          <span>REMEDIAL REQUIRED</span>
                         </span>
                       ) : (
-                        <span className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Eligible</span>
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-sm">
+                          <CheckCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                          <span>ELIGIBLE</span>
                         </span>
                       )}
                     </td>
