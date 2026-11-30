@@ -1,0 +1,189 @@
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Optional, List, Dict, Any
+from datetime import datetime
+
+# Token Schemas
+class Token(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    role: str
+    username: str
+    name: str
+
+class TokenPayload(BaseModel):
+    sub: Optional[str] = None
+    role: Optional[str] = None
+
+class LoginRequest(BaseModel):
+    username: str # USN for student, username/email for teacher
+    password: str
+
+# User & Profile Schemas
+class UserBase(BaseModel):
+    username: str
+    email: Optional[str] = None
+    role: str
+
+class UserResponse(UserBase):
+    id: int
+    is_active: bool
+    model_config = ConfigDict(from_attributes=True)
+
+class TeacherProfile(BaseModel):
+    id: int
+    name: str
+    department: str
+    employee_id: Optional[str] = None
+    model_config = ConfigDict(from_attributes=True)
+
+class StudentProfile(BaseModel):
+    id: int
+    usn: str
+    name: str
+    department: str
+    semester: int
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    model_config = ConfigDict(from_attributes=True)
+
+# Subject Schemas
+class SubjectBase(BaseModel):
+    code: str
+    name: str
+    department: str = "Computer Science"
+    semester: int = 5
+
+class SubjectCreate(SubjectBase):
+    pass
+
+class SubjectResponse(SubjectBase):
+    id: int
+    min_marks: Optional[float] = 20.0
+    max_marks: Optional[float] = 50.0
+    model_config = ConfigDict(from_attributes=True)
+
+# Eligibility Criteria Schemas
+class EligibilityCriteriaUpdate(BaseModel):
+    subject_id: int
+    semester: int = 5
+    min_marks: float = Field(..., ge=0, description="Minimum passing marks")
+    max_marks: float = Field(default=50.0, ge=1, description="Maximum marks")
+
+class EligibilityCriteriaResponse(BaseModel):
+    id: int
+    subject_id: int
+    subject_code: str
+    subject_name: str
+    semester: int
+    min_marks: float
+    max_marks: float
+    model_config = ConfigDict(from_attributes=True)
+
+# Marksheet Extraction & Preview
+class ExtractedRecord(BaseModel):
+    usn: str
+    name: str
+    department: Optional[str] = "Computer Science"
+    semester: Optional[int] = 5
+    marks: Dict[str, float] # e.g. {"DBMS": 18.0, "CN": 25.0, "ADA": 16.0, "AI": 28.0}
+    is_duplicate: bool = False
+    validation_errors: List[str] = []
+
+class MarksheetPreviewResponse(BaseModel):
+    filename: str
+    file_type: str
+    detected_subjects: List[str]
+    total_records: int
+    records: List[ExtractedRecord]
+    has_errors: bool
+    error_summary: List[str] = []
+
+class ConfirmMarksheetRequest(BaseModel):
+    filename: str
+    file_type: str
+    records: List[ExtractedRecord]
+    criteria: Dict[str, float] # subject_code -> min_marks
+
+# Marks Analysis & Segregation
+class StudentSubjectMarkDetail(BaseModel):
+    subject_code: str
+    subject_name: str
+    marks_obtained: float
+    max_marks: float
+    min_criteria: float
+    status: str # ELIGIBLE or REMEDIAL REQUIRED
+
+class StudentMarksResponse(BaseModel):
+    student_id: int
+    usn: str
+    name: str
+    department: str
+    semester: int
+    marks: List[StudentSubjectMarkDetail]
+    total_subjects: int
+    eligible_count: int
+    remedial_count: int
+    is_fully_eligible: bool
+
+class SubjectRemedialStudent(BaseModel):
+    student_id: int
+    usn: str
+    name: str
+    department: str
+    semester: int
+    marks_obtained: float
+    min_criteria: float
+    deficit: float
+
+class SubjectRemedialList(BaseModel):
+    subject_code: str
+    subject_name: str
+    min_criteria: float
+    total_remedial_students: int
+    students: List[SubjectRemedialStudent]
+
+# Dashboard Stats
+class TeacherDashboardStats(BaseModel):
+    total_students: int
+    eligible_students: int
+    remedial_students: int
+    total_subjects: int
+    subject_breakdown: List[Dict[str, Any]]
+    recent_uploads: List[Dict[str, Any]]
+
+# Timetable & Remedial Class
+class RemedialClassBase(BaseModel):
+    subject_id: int
+    faculty_name: str
+    session_date: str # YYYY-MM-DD
+    start_time: str # "10:00 AM" or "10:00"
+    end_time: str # "11:00 AM" or "11:00"
+    classroom: str
+    additional_instructions: Optional[str] = None
+    is_published: bool = False
+
+class RemedialClassCreate(RemedialClassBase):
+    pass
+
+class RemedialClassUpdate(BaseModel):
+    subject_id: Optional[int] = None
+    faculty_name: Optional[str] = None
+    session_date: Optional[str] = None
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    classroom: Optional[str] = None
+    additional_instructions: Optional[str] = None
+    is_published: Optional[bool] = None
+
+class RemedialClassResponse(RemedialClassBase):
+    id: int
+    subject_code: str
+    subject_name: str
+    enrolled_student_count: int
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+class ConflictWarning(BaseModel):
+    has_conflict: bool
+    conflict_type: Optional[str] = None
+    message: Optional[str] = None

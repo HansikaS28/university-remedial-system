@@ -1,0 +1,279 @@
+import os
+import shutil
+from typing import List, Optional, Dict, Any
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Response
+from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
+from app.core.database import get_db
+from app.core.config import settings
+from app.models.models import (
+    Teacher, Student, Subject, StudentMark, EligibilityCriteria, MarksheetUpload
+)
+from app.schemas.schemas import (
+    TeacherDashboardStats,
+    MarksheetPreviewResponse,
+    ConfirmMarksheetRequest,
+    SubjectRemedialList,
+    EligibilityCriteriaResponse,
+    EligibilityCriteriaUpdate,
+    SubjectResponse
+)
+from app.api.deps import get_current_teacher
+from app.services.file_parser import FileParserService
+from app.services.marks_analyzer import MarksAnalyzerService
+from app.services.export_service import ExportService
+
+router = APIRouter()
+
+@router.get("/dashboard", response_model=TeacherDashboardStats)
+def get_dashboard(
+    semester: int = Query(5, ge=1, le=8),
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db)
+):
+    return MarksAnalyzerService.get_dashboard_stats(db, semester=semester)
+
+@router.post("/upload-marksheet", response_model=MarksheetPreviewResponse)
+async def upload_marksheet(
+    file: UploadFile = File(...),
+    current_teacher: Teacher = Depends(get_current_teacher)
+):
+    filename = file.filename or "marksheet"
+    ext = os.path.splitext(filename)[1].lower()
+    allowed_exts = {".xlsx", ".xls", ".csv", ".docx", ".pdf"}
+    if ext not in allowed_exts:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid file type '{ext}'. Supported formats: Excel (.xlsx, .xls), CSV (.csv), Word (.docx), PDF (.pdf)"
+        )
+
+    # Save to temp location
+    temp_path = os.path.join(settings.UPLOAD_DIR, f"temp_{filename}")
+    try:
+        with open(temp_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        
+        # Parse
+        preview = FileParserService.parse_file(temp_path, filename)
+        return preview
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"File parsing error: {str(e)}")
+    finally:
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except Exception:
+                pass
+
+@router.post("/confirm-marksheet")
+def confirm_marksheet(
+    req: ConfirmMarksheetRequest,
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db)
+):
+    if not req.records:
+        raise HTTPException(status_code=400, detail="Cannot save empty marksheet records.")
+
+    # Record upload history
+    upload_record = MarksheetUpload(
+        filename=req.filename,
+        file_type=req.file_type,
+        uploaded_by_teacher_id=current_teacher.id,
+        total_records=len(req.records),
+        status="COMPLETED"
+    )
+    db.add(upload_record)
+    db.flush()
+
+    # Convert records to dict
+    records_dict = [r.model_dump() for r in req.records]
+
+    # Evaluate and store marks
+    result = MarksAnalyzerService.evaluate_and_save_marks(
+        db=db,
+        records=records_dict,
+        criteria_map=req.criteria,
+        marksheet_id=upload_record.id
+    )
+
+    return {
+        "message": "Marksheet processed and students segregated successfully",
+        "upload_id": upload_record.id,
+        "processed_students": result["processed_students"],
+        "total_evaluations": result["total_evaluations"]
+    }
+
+@router.get("/students")
+def list_students(
+    search: Optional[str] = None,
+    subject: Optional[str] = None,
+    status: Optional[str] = None,
+    semester: int = Query(5, ge=1, le=8),
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db)
+):
+    query = db.query(Student).filter(Student.semester == semester)
+
+    if search:
+        search_term = f"%{search.strip()}%"
+        query = query.filter((Student.usn.ilike(search_term)) | (Student.name.ilike(search_term)))
+
+    students = query.all()
+    results = []
+
+    for s in students:
+        # Load marks
+        marks_q = db.query(StudentMark).join(Subject).filter(StudentMark.student_id == s.id)
+        if subject:
+            marks_q = marks_q.filter(Subject.code == subject.upper())
+        if status:
+            marks_q = marks_q.filter(StudentMark.status == status.upper())
+
+        marks = marks_q.all()
+        if (subject or status) and not marks:
+            continue
+
+        marks_list = [{
+            "subject_code": m.subject.code,
+            "subject_name": m.subject.name,
+            "marks_obtained": m.marks_obtained,
+            "max_marks": m.max_marks,
+            "status": m.status
+        } for m in s.marks]
+
+        remedial_count = sum(1 for m in s.marks if m.status == "REMEDIAL REQUIRED")
+
+        results.append({
+            "id": s.id,
+            "usn": s.usn,
+            "name": s.name,
+            "department": s.department,
+            "semester": s.semester,
+            "marks": marks_list,
+            "remedial_count": remedial_count,
+            "is_eligible": remedial_count == 0 and len(s.marks) > 0
+        })
+
+    return results
+
+@router.get("/remedial-lists", response_model=List[SubjectRemedialList])
+def get_remedial_lists(
+    semester: int = Query(5, ge=1, le=8),
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db)
+):
+    return MarksAnalyzerService.get_subject_remedial_lists(db, semester=semester)
+
+@router.get("/criteria", response_model=List[EligibilityCriteriaResponse])
+def get_criteria(
+    semester: int = Query(5, ge=1, le=8),
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db)
+):
+    subjects = db.query(Subject).filter(Subject.semester == semester).all()
+    responses = []
+    for sub in subjects:
+        crit = db.query(EligibilityCriteria).filter(
+            EligibilityCriteria.subject_id == sub.id,
+            EligibilityCriteria.semester == semester
+        ).first()
+        min_m = crit.min_marks if crit else 20.0
+        max_m = crit.max_marks if crit else 50.0
+        crit_id = crit.id if crit else 0
+
+        responses.append(EligibilityCriteriaResponse(
+            id=crit_id,
+            subject_id=sub.id,
+            subject_code=sub.code,
+            subject_name=sub.name,
+            semester=semester,
+            min_marks=min_m,
+            max_marks=max_m
+        ))
+    return responses
+
+@router.put("/criteria")
+def update_criteria(
+    criteria_updates: List[EligibilityCriteriaUpdate],
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db)
+):
+    for u in criteria_updates:
+        crit = db.query(EligibilityCriteria).filter(
+            EligibilityCriteria.subject_id == u.subject_id,
+            EligibilityCriteria.semester == u.semester
+        ).first()
+
+        if not crit:
+            crit = EligibilityCriteria(
+                subject_id=u.subject_id,
+                semester=u.semester,
+                min_marks=u.min_marks,
+                max_marks=u.max_marks
+            )
+            db.add(crit)
+        else:
+            crit.min_marks = u.min_marks
+            crit.max_marks = u.max_marks
+
+        # Re-evaluate all existing student marks for this subject
+        marks = db.query(StudentMark).filter(StudentMark.subject_id == u.subject_id).all()
+        for m in marks:
+            m.status = MarksAnalyzerService.calculate_status(m.marks_obtained, u.min_marks)
+
+    db.commit()
+    return {"message": "Criteria updated and marks re-evaluated successfully"}
+
+@router.get("/subjects", response_model=List[SubjectResponse])
+def get_subjects(
+    semester: int = Query(5, ge=1, le=8),
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db)
+):
+    subjects = db.query(Subject).filter(Subject.semester == semester).all()
+    res = []
+    for s in subjects:
+        crit = db.query(EligibilityCriteria).filter(
+            EligibilityCriteria.subject_id == s.id,
+            EligibilityCriteria.semester == semester
+        ).first()
+        res.append(SubjectResponse(
+            id=s.id,
+            code=s.code,
+            name=s.name,
+            department=s.department,
+            semester=s.semester,
+            min_marks=crit.min_marks if crit else 20.0,
+            max_marks=crit.max_marks if crit else 50.0
+        ))
+    return res
+
+@router.get("/export/excel")
+def export_excel_remedials(
+    semester: int = Query(5, ge=1, le=8),
+    subject: Optional[str] = None,
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db)
+):
+    buffer = ExportService.export_excel(db, semester=semester, subject_code=subject)
+    filename = f"Remedial_Students_List_Sem_{semester}.xlsx"
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+@router.get("/export/pdf")
+def export_pdf_remedials(
+    semester: int = Query(5, ge=1, le=8),
+    subject: Optional[str] = None,
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db)
+):
+    buffer = ExportService.export_pdf(db, semester=semester, subject_code=subject)
+    filename = f"Remedial_Students_List_Sem_{semester}.pdf"
+    return StreamingResponse(
+        buffer,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
