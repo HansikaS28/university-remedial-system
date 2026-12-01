@@ -223,6 +223,7 @@ class MarksAnalyzerService:
                     department=student.department,
                     semester=student.semester,
                     marks_obtained=m.marks_obtained,
+                    max_marks=m.max_marks,
                     min_criteria=min_marks,
                     deficit=deficit
                 ))

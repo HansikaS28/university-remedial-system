@@ -137,6 +137,7 @@ class SubjectRemedialStudent(BaseModel):
     department: str
     semester: int
     marks_obtained: float
+    max_marks: float = 100.0
     min_criteria: float
     deficit: float
 
