@@ -48,7 +48,8 @@ def seed_data():
                 email=teacher_email,
                 hashed_password=get_password_hash(teacher_password),
                 role="TEACHER",
-                is_active=True
+                is_active=True,
+                is_admin=True
             )
             db.add(teacher_user)
             db.flush()
@@ -57,11 +58,14 @@ def seed_data():
                 user_id=teacher_user.id,
                 name="Prof. Rajesh Sharma",
                 department="Computer Science & Engineering",
-                employee_id="EMP2024CS01"
+                employee_id="EMP2024CS01",
+                approval_status="APPROVED"
             )
             db.add(teacher_profile)
             db.flush()
         else:
+            if not teacher_user.is_admin:
+                teacher_user.is_admin = True
             teacher_profile = teacher_user.teacher_profile
 
         # 2. Create Subjects

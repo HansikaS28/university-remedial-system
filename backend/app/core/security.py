@@ -1,8 +1,47 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Union, Optional
+import hashlib
+import re
+import secrets
 import jwt
 import bcrypt
 from app.core.config import settings
+
+
+def validate_password_strength(password: str) -> Optional[str]:
+    """Return an error string if password fails strength requirements, else None."""
+    if not password or len(password.strip()) < 8 or password != password.strip():
+        return "Password must be at least 8 characters with no leading or trailing spaces."
+    if not (re.search(r"[A-Za-z]", password) and re.search(r"\d", password)):
+        return "Password must include at least one letter and one number."
+    return None
+
+
+def hash_reset_token(token: str) -> str:
+    """Hash a raw password-reset token with SHA-256 before persistence or lookup."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def generate_temporary_password(length: int = 12) -> str:
+    """Generate a cryptographically random temporary password avoiding ambiguous characters."""
+    if length < 8:
+        length = 8
+
+    upper = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+    lower = "abcdefghijkmnpqrstuvwxyz"
+    digits = "23456789"
+    special = "@#$%!"
+    combined = upper + lower + digits + special
+
+    chars = [
+        secrets.choice(upper),
+        secrets.choice(lower),
+        secrets.choice(digits),
+        secrets.choice(special),
+    ]
+    chars.extend(secrets.choice(combined) for _ in range(length - len(chars)))
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
 
 def get_password_hash(password: str) -> str:
     pwd_bytes = password.encode('utf-8')

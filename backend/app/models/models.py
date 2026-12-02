@@ -1,5 +1,6 @@
 from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
+from sqlalchemy.sql import expression
 from datetime import datetime
 from app.core.database import Base
 
@@ -10,12 +11,31 @@ class User(Base):
     username = Column(String(100), unique=True, index=True, nullable=False) # USN for student, email/username for teacher
     email = Column(String(255), unique=True, index=True, nullable=True)
     hashed_password = Column(String(255), nullable=False)
-    role = Column(String(50), nullable=False, default="STUDENT") # TEACHER or STUDENT
+    role = Column(String(50), nullable=False, default="STUDENT") # TEACHER, STUDENT, or ADMIN
     is_active = Column(Boolean, default=True)
+    is_admin = Column(Boolean, nullable=False, default=False, server_default=expression.false())
+    must_change_password = Column(Boolean, nullable=False, default=False, server_default=expression.false())
     created_at = Column(DateTime, default=datetime.utcnow)
 
-    teacher_profile = relationship("Teacher", back_populates="user", uselist=False, cascade="all, delete-orphan")
-    student_profile = relationship("Student", back_populates="user", uselist=False, cascade="all, delete-orphan")
+    teacher_profile = relationship(
+        "Teacher",
+        back_populates="user",
+        foreign_keys="Teacher.user_id",
+        uselist=False,
+        cascade="all, delete-orphan"
+    )
+    student_profile = relationship(
+        "Student",
+        back_populates="user",
+        foreign_keys="Student.user_id",
+        uselist=False,
+        cascade="all, delete-orphan"
+    )
+    password_reset_tokens = relationship(
+        "PasswordResetToken",
+        back_populates="user",
+        cascade="all, delete-orphan"
+    )
 
 
 class Teacher(Base):
@@ -26,8 +46,13 @@ class Teacher(Base):
     name = Column(String(150), nullable=False)
     department = Column(String(100), nullable=False, default="Computer Science")
     employee_id = Column(String(50), unique=True, index=True, nullable=True)
+    approval_status = Column(String(30), nullable=False, default="APPROVED", server_default="APPROVED") # PENDING, APPROVED, REJECTED
+    created_at = Column(DateTime, nullable=True, default=datetime.utcnow)
+    reviewed_at = Column(DateTime, nullable=True)
+    reviewed_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
-    user = relationship("User", back_populates="teacher_profile")
+    user = relationship("User", back_populates="teacher_profile", foreign_keys=[user_id])
+    reviewed_by = relationship("User", foreign_keys=[reviewed_by_user_id])
     remedial_classes = relationship("RemedialClass", back_populates="teacher")
     uploaded_marksheets = relationship("MarksheetUpload", back_populates="teacher")
 
@@ -36,7 +61,7 @@ class Student(Base):
     __tablename__ = "students"
 
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=True)
     usn = Column(String(50), unique=True, index=True, nullable=False) # e.g., 1AB23CS001
     name = Column(String(150), nullable=False)
     department = Column(String(100), nullable=False, default="Computer Science")
@@ -44,9 +69,23 @@ class Student(Base):
     email = Column(String(255), nullable=True)
     phone = Column(String(20), nullable=True)
 
-    user = relationship("User", back_populates="student_profile")
+    user = relationship("User", back_populates="student_profile", foreign_keys=[user_id])
     marks = relationship("StudentMark", back_populates="student", cascade="all, delete-orphan")
     enrollments = relationship("RemedialEnrollment", back_populates="student", cascade="all, delete-orphan")
+
+
+class PasswordResetToken(Base):
+    """Single-use expiring password reset token (stored only as SHA-256 hash)."""
+    __tablename__ = "password_reset_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(128), unique=True, index=True, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User", back_populates="password_reset_tokens")
 
 
 class Subject(Base):

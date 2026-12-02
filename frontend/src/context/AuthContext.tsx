@@ -5,17 +5,27 @@ export interface UserInfo {
   id?: number;
   username: string;
   name: string;
-  role: 'TEACHER' | 'STUDENT';
+  role: 'TEACHER' | 'STUDENT' | 'ADMIN';
+  is_admin?: boolean;
   department?: string;
   semester?: number;
   usn?: string;
+  must_change_password?: boolean;
 }
 
 interface AuthContextType {
   user: UserInfo | null;
   token: string | null;
   isAuthenticated: boolean;
-  login: (token: string, role: 'TEACHER' | 'STUDENT', username: string, name: string) => void;
+  login: (
+    token: string,
+    role: 'TEACHER' | 'STUDENT' | 'ADMIN',
+    username: string,
+    name: string,
+    mustChangePassword?: boolean,
+    isAdmin?: boolean
+  ) => void;
+  setPasswordChanged: () => void;
   logout: () => void;
   loading: boolean;
 }
@@ -46,12 +56,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     fetchUser();
   }, [token]);
 
-  const login = (newToken: string, role: 'TEACHER' | 'STUDENT', username: string, name: string) => {
+  const login = (
+    newToken: string,
+    role: 'TEACHER' | 'STUDENT' | 'ADMIN',
+    username: string,
+    name: string,
+    mustChangePassword = false,
+    isAdmin = false
+  ) => {
     localStorage.setItem('token', newToken);
     setToken(newToken);
-    const u: UserInfo = { username, role, name };
+    const u: UserInfo = {
+      username,
+      role,
+      name,
+      is_admin: isAdmin || role === 'ADMIN',
+      must_change_password: mustChangePassword,
+    };
     setUser(u);
     localStorage.setItem('user', JSON.stringify(u));
+  };
+
+  const setPasswordChanged = () => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, must_change_password: false };
+      localStorage.setItem('user', JSON.stringify(updated));
+      return updated;
+    });
   };
 
   const logout = () => {
@@ -62,7 +94,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, isAuthenticated: !!token, login, logout, loading }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        token,
+        isAuthenticated: !!token,
+        login,
+        setPasswordChanged,
+        logout,
+        loading,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

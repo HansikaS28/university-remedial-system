@@ -34,6 +34,21 @@ class Settings(BaseSettings):
     INITIAL_TEACHER_USERNAME: Optional[str] = os.getenv("INITIAL_TEACHER_USERNAME", None)
     INITIAL_TEACHER_PASSWORD: Optional[str] = os.getenv("INITIAL_TEACHER_PASSWORD", None)
     INITIAL_TEACHER_EMAIL: Optional[str] = os.getenv("INITIAL_TEACHER_EMAIL", None)
+
+    # Optional SMTP settings for Forgot Password email delivery
+    SMTP_HOST: Optional[str] = os.getenv("SMTP_HOST", None)
+    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USER: Optional[str] = os.getenv("SMTP_USER", None)
+    SMTP_PASSWORD: Optional[str] = os.getenv("SMTP_PASSWORD", None)
+    SMTP_FROM_EMAIL: Optional[str] = os.getenv("SMTP_FROM_EMAIL", None)
+    SMTP_USE_TLS: bool = os.getenv("SMTP_USE_TLS", "true").lower() in ("1", "true", "yes")
+    FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = 30
+
+    def is_smtp_configured(self) -> bool:
+        return bool(
+            self.SMTP_HOST and self.SMTP_USER and self.SMTP_PASSWORD and self.SMTP_FROM_EMAIL
+        )
     
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

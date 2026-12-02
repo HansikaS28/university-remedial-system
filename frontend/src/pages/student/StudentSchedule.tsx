@@ -72,6 +72,17 @@ export const StudentSchedule: React.FC = () => {
         </p>
       </div>
 
+      {/* Case 0: No Academic Records */}
+      {data.status === 'NO_RECORDS' && (
+        <div className="bg-slate-50 border border-slate-200 rounded-3xl p-8 sm:p-10 text-center max-w-2xl mx-auto shadow-sm space-y-3">
+          <div className="mx-auto w-14 h-14 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center">
+            <AlertCircle className="w-7 h-7" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-800">No Academic Marks Published Yet</h2>
+          <p className="text-slate-600 text-sm max-w-lg mx-auto">{data.message}</p>
+        </div>
+      )}
+
       {/* Case 1: Fully Eligible Student */}
       {data.status === 'ALL_ELIGIBLE' && (
         <div className="bg-emerald-50 border-2 border-emerald-300 rounded-3xl p-8 sm:p-12 text-center max-w-2xl mx-auto shadow-sm space-y-4">

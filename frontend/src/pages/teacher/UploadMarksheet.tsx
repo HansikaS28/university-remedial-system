@@ -12,8 +12,21 @@ import {
   Check,
   AlertTriangle,
   Users,
-  BookOpen
+  BookOpen,
+  KeyRound,
+  Copy,
+  Download,
+  ArrowRight
 } from 'lucide-react';
+
+interface ProvisionedCredential {
+  student_id: number;
+  usn: string;
+  name: string;
+  username: string;
+  temporary_password: string;
+  must_change_password: boolean;
+}
 
 interface ExtractedRecord {
   usn: string;
@@ -51,6 +64,8 @@ export const UploadMarksheet: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [provisionedCredentials, setProvisionedCredentials] = useState<ProvisionedCredential[]>([]);
+  const [copiedUsn, setCopiedUsn] = useState<string | null>(null);
 
   const navigate = useNavigate();
 
@@ -226,17 +241,58 @@ export const UploadMarksheet: React.FC = () => {
         default_max_marks: typeof examMaxMarks === 'number' && examMaxMarks > 0 ? examMaxMarks : undefined,
       });
 
-      setSuccessMsg(
-        `Successfully processed ${res.data.processed_students} unique students and saved ${res.data.total_evaluations} subject records. Redirecting to Remedial Roster...`
-      );
-      setTimeout(() => {
-        navigate('/teacher/remedials');
-      }, 1500);
+      const provisioned: ProvisionedCredential[] = res.data.provisioned_accounts || [];
+      setProvisionedCredentials(provisioned);
+
+      if (provisioned.length > 0) {
+        setSuccessMsg(
+          `Processed ${res.data.processed_students} unique students (${res.data.total_evaluations} records) and created ${provisioned.length} new student account(s). Save or download the temporary passwords below before leaving.`
+        );
+      } else {
+        setSuccessMsg(
+          `Successfully processed ${res.data.processed_students} unique students and saved ${res.data.total_evaluations} subject records (existing student accounts preserved). Redirecting to Remedial Roster...`
+        );
+        setTimeout(() => {
+          navigate('/teacher/remedials');
+        }, 1500);
+      }
     } catch (err: any) {
       setError(err.response?.data?.detail || 'Failed to save confirmed marksheet.');
     } finally {
       setSaving(false);
     }
+  };
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedUsn(label);
+      setTimeout(() => setCopiedUsn(null), 2000);
+    } catch {
+      // Fallback ignored if clipboard permissions are blocked
+    }
+  };
+
+  const downloadCredentialsCsv = () => {
+    if (provisionedCredentials.length === 0) return;
+    const escapeCsv = (val: string) => `"${String(val).replace(/"/g, '""')}"`;
+    const rows = [
+      ['USN (Username)', 'Student Name', 'Temporary Password', 'Note'].map(escapeCsv).join(','),
+      ...provisionedCredentials.map((c) =>
+        [c.usn, c.name, c.temporary_password, 'Password change required on first login']
+          .map(escapeCsv)
+          .join(',')
+      ),
+    ];
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'new_student_temporary_credentials.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.URL.revokeObjectURL(url);
   };
 
   return (
@@ -265,6 +321,81 @@ export const UploadMarksheet: React.FC = () => {
           <div>
             <div className="font-semibold">Success</div>
             <div>{successMsg}</div>
+          </div>
+        </div>
+      )}
+
+      {provisionedCredentials.length > 0 && (
+        <div className="bg-white rounded-2xl border-2 border-amber-300 shadow-sm overflow-hidden">
+          <div className="p-5 bg-amber-50/80 border-b border-amber-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+            <div className="flex items-start space-x-3">
+              <div className="p-2 bg-amber-100 text-amber-700 rounded-lg">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Newly Provisioned Student Credentials ({provisionedCredentials.length})
+                </h2>
+                <p className="text-xs text-amber-900 mt-0.5">
+                  Shown once only — plaintext passwords are never stored. Students will be required to change their temporary password on first login.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={downloadCredentialsCsv}
+                className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg border border-slate-300 transition"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/teacher/remedials')}
+                className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold rounded-lg transition"
+              >
+                <span>Continue to Remedial Roster</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-600 uppercase font-semibold border-b border-slate-200">
+                <tr>
+                  <th className="px-5 py-3">Student USN (Username)</th>
+                  <th className="px-5 py-3">Student Name</th>
+                  <th className="px-5 py-3">One-Time Temporary Password</th>
+                  <th className="px-5 py-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {provisionedCredentials.map((cred) => (
+                  <tr key={cred.usn} className="hover:bg-slate-50/70">
+                    <td className="px-5 py-3 font-mono font-bold text-slate-900">{cred.username}</td>
+                    <td className="px-5 py-3 font-medium text-slate-800">{cred.name}</td>
+                    <td className="px-5 py-3 font-mono font-bold text-brand-700">
+                      <span className="bg-slate-100 px-2.5 py-1 rounded border border-slate-200">
+                        {cred.temporary_password}
+                      </span>
+                    </td>
+                    <td className="px-5 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyText(`USN: ${cred.username}\nPassword: ${cred.temporary_password}`, cred.usn)
+                        }
+                        className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold transition"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{copiedUsn === cred.usn ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

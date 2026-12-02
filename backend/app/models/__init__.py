@@ -8,5 +8,6 @@ from app.models.models import (
     MarksheetRecord,
     StudentMark,
     RemedialClass,
-    RemedialEnrollment
+    RemedialEnrollment,
+    PasswordResetToken
 )

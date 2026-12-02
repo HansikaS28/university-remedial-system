@@ -34,9 +34,13 @@ export const Navbar: React.FC = () => {
                   {user.role === 'STUDENT' ? 'ST' : 'PR'}
                 </div>
                 <span className={`text-xs px-2.5 py-0.5 rounded-full font-semibold ${
-                  user.role === 'TEACHER' ? 'bg-indigo-100 text-indigo-800' : 'bg-emerald-100 text-emerald-800'
+                  user.role === 'STUDENT'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : user.is_admin || user.role === 'ADMIN'
+                    ? 'bg-purple-100 text-purple-800'
+                    : 'bg-indigo-100 text-indigo-800'
                 }`}>
-                  {user.role}
+                  {user.is_admin && user.role === 'TEACHER' ? 'ADMIN / TEACHER' : user.role}
                 </span>
               </div>
             )}

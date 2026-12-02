@@ -1,10 +1,11 @@
 from typing import List, Dict, Any, Tuple, Optional
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.models.models import (
     User, Student, Teacher, Subject, StudentMark,
     EligibilityCriteria, RemedialClass, MarksheetUpload, MarksheetRecord
 )
-from app.core.security import get_password_hash
+from app.core.security import get_password_hash, generate_temporary_password
 from app.schemas.schemas import (
     StudentMarksResponse,
     StudentSubjectMarkDetail,
@@ -196,6 +197,7 @@ class MarksAnalyzerService:
 
         processed_students = 0
         total_evaluations = 0
+        provisioned_accounts: List[Dict[str, Any]] = []
 
         # Save student profiles and marks
         for usn, s_info in student_data_map.items():
@@ -203,35 +205,11 @@ class MarksAnalyzerService:
             dept = s_info["department"]
             sem = s_info["semester"]
 
-            student = db.query(Student).filter(Student.usn == usn).first()
-            if not student:
-                user = db.query(User).filter(User.username == usn).first()
-                if not user:
-                    user = User(
-                        username=usn,
-                        email=f"{usn.lower()}@university.edu",
-                        hashed_password=get_password_hash(f"{usn.lower()}@123"),
-                        role="STUDENT",
-                        is_active=True
-                    )
-                    db.add(user)
-                    db.flush()
-
-                student = Student(
-                    user_id=user.id,
-                    usn=usn,
-                    name=name,
-                    department=dept,
-                    semester=sem,
-                    email=user.email
-                )
-                db.add(student)
-                db.flush()
-            else:
-                if name:
-                    student.name = name
-                student.department = dept
-                student.semester = sem
+            student, cred = MarksAnalyzerService._ensure_student_account(
+                db=db, usn=usn, name=name, department=dept, semester=sem
+            )
+            if cred is not None:
+                provisioned_accounts.append(cred)
 
             processed_students += 1
 
@@ -310,8 +288,105 @@ class MarksAnalyzerService:
             db.flush()
         return {
             "processed_students": processed_students,
-            "total_evaluations": total_evaluations
+            "total_evaluations": total_evaluations,
+            "provisioned_accounts": provisioned_accounts
         }
+
+    @staticmethod
+    def _ensure_student_account(
+        db: Session,
+        usn: str,
+        name: str,
+        department: str,
+        semester: int
+    ) -> Tuple[Student, Optional[Dict[str, Any]]]:
+        """
+        Ensure a Student record and linked STUDENT User account exist for the USN.
+        Generates a secure unique temporary password ONLY when creating a new login account,
+        never overwriting existing accounts or passwords.
+        """
+        student = db.query(Student).filter(func.upper(Student.usn) == usn.upper()).first()
+        provisioned_cred: Optional[Dict[str, Any]] = None
+
+        if not student:
+            user = db.query(User).filter(func.upper(User.username) == usn.upper()).first()
+            if user:
+                if user.role != "STUDENT":
+                    raise ValueError(
+                        f"Cannot provision student account for USN '{usn}': username belongs to a non-student account."
+                    )
+            else:
+                candidate_email = f"{usn.lower()}@university.edu"
+                email_taken = db.query(User.id).filter(func.lower(User.email) == candidate_email).first() is not None
+                safe_email = None if email_taken else candidate_email
+
+                temp_password = generate_temporary_password()
+                user = User(
+                    username=usn,
+                    email=safe_email,
+                    hashed_password=get_password_hash(temp_password),
+                    role="STUDENT",
+                    is_active=True,
+                    must_change_password=True
+                )
+                db.add(user)
+                db.flush()
+
+                provisioned_cred = {
+                    "student_id": 0,  # populated right after student flush
+                    "usn": usn,
+                    "name": name,
+                    "username": user.username,
+                    "temporary_password": temp_password,
+                    "must_change_password": True
+                }
+
+            student = Student(
+                user_id=user.id,
+                usn=usn,
+                name=name,
+                department=department,
+                semester=semester,
+                email=user.email
+            )
+            db.add(student)
+            db.flush()
+
+            if provisioned_cred is not None:
+                provisioned_cred["student_id"] = student.id
+        else:
+            if name:
+                student.name = name
+            student.department = department
+            student.semester = semester
+
+            if not student.user:
+                candidate_email = f"{usn.lower()}@university.edu"
+                email_taken = db.query(User.id).filter(func.lower(User.email) == candidate_email).first() is not None
+                safe_email = None if email_taken else candidate_email
+
+                temp_password = generate_temporary_password()
+                user = User(
+                    username=usn,
+                    email=safe_email,
+                    hashed_password=get_password_hash(temp_password),
+                    role="STUDENT",
+                    is_active=True,
+                    must_change_password=True
+                )
+                db.add(user)
+                db.flush()
+                student.user_id = user.id
+                provisioned_cred = {
+                    "student_id": student.id,
+                    "usn": student.usn,
+                    "name": student.name,
+                    "username": user.username,
+                    "temporary_password": temp_password,
+                    "must_change_password": True
+                }
+
+        return student, provisioned_cred
 
     @staticmethod
     def get_latest_completed_upload(db: Session, upload_id: Optional[int] = None) -> Optional[MarksheetUpload]:

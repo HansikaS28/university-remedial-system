@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
-from app.core.database import Base, engine, SessionLocal
+from app.core.database import Base, engine, SessionLocal, ensure_schema_updates
 from app.api.api import api_router
 from app.models.models import User
 import os
@@ -32,6 +32,7 @@ app.include_router(api_router, prefix=settings.API_V1_STR)
 @app.on_event("startup")
 def on_startup():
     Base.metadata.create_all(bind=engine)
+    ensure_schema_updates(engine)
     db = SessionLocal()
     try:
         user_exists = db.query(User).first()

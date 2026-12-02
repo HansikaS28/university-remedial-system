@@ -9,14 +9,79 @@ class Token(BaseModel):
     role: str
     username: str
     name: str
+    is_admin: bool = False
+    must_change_password: bool = False
 
 class TokenPayload(BaseModel):
     sub: Optional[str] = None
     role: Optional[str] = None
 
 class LoginRequest(BaseModel):
-    username: str # USN for student, username/email for teacher
+    username: str # USN, username, email, or employee ID
     password: str
+
+class StudentRegisterRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=150)
+    usn: str = Field(..., min_length=2, max_length=50)
+    email: str = Field(..., min_length=3, max_length=255)
+    password: str = Field(..., min_length=8)
+    confirm_password: str = Field(..., min_length=8)
+    temporary_password: Optional[str] = None
+    role: Optional[str] = None
+    is_admin: Optional[bool] = None
+
+class TeacherRegisterRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=150)
+    employee_id: str = Field(..., min_length=2, max_length=50)
+    email: str = Field(..., min_length=3, max_length=255)
+    department: str = Field(..., min_length=1, max_length=100)
+    password: str = Field(..., min_length=8)
+    confirm_password: str = Field(..., min_length=8)
+    role: Optional[str] = None
+    is_admin: Optional[bool] = None
+
+class ForgotPasswordRequest(BaseModel):
+    identifier: str = Field(..., min_length=1, max_length=255)
+
+class ResetPasswordConfirmRequest(BaseModel):
+    token: str = Field(..., min_length=10)
+    new_password: str = Field(..., min_length=8)
+    confirm_password: str = Field(..., min_length=8)
+
+class TeacherRegistrationResponse(BaseModel):
+    id: int
+    user_id: int
+    name: str
+    employee_id: Optional[str] = None
+    email: Optional[str] = None
+    department: str
+    approval_status: str
+    is_active: bool
+    is_admin: bool = False
+    created_at: Optional[datetime] = None
+    reviewed_at: Optional[datetime] = None
+    model_config = ConfigDict(from_attributes=True)
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(..., min_length=8, description="New password (minimum 8 characters)")
+
+class ProvisionedCredential(BaseModel):
+    student_id: int
+    usn: str
+    name: str
+    username: str
+    temporary_password: str
+    must_change_password: bool = True
+
+class ResetStudentPasswordResponse(BaseModel):
+    student_id: int
+    usn: str
+    name: str
+    username: str
+    temporary_password: str
+    must_change_password: bool = True
+    message: str
 
 # User & Profile Schemas
 class UserBase(BaseModel):
@@ -27,6 +92,7 @@ class UserBase(BaseModel):
 class UserResponse(UserBase):
     id: int
     is_active: bool
+    must_change_password: bool = False
     model_config = ConfigDict(from_attributes=True)
 
 class TeacherProfile(BaseModel):

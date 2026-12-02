@@ -12,7 +12,10 @@ import {
   Upload,
   ArrowUpRight,
   TrendingDown,
-  Clock
+  Clock,
+  KeyRound,
+  Copy,
+  X
 } from 'lucide-react';
 import {
   BarChart,
@@ -65,6 +68,18 @@ interface StudentRecord {
   }>;
   remedial_count: number;
   is_eligible: boolean;
+  has_account?: boolean;
+  account_username?: string | null;
+  must_change_password?: boolean;
+}
+
+interface ResetCredentialModalData {
+  student_id: number;
+  usn: string;
+  name: string;
+  username: string;
+  temporary_password: string;
+  message: string;
 }
 
 // Unified eligibility checker to guarantee badge count and subject tag color never disagree
@@ -77,6 +92,10 @@ export const TeacherDashboard: React.FC = () => {
   const [search, setSearch] = useState('');
   const [selectedSubject, setSelectedSubject] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('');
+  const [resettingId, setResettingId] = useState<number | null>(null);
+  const [resetModal, setResetModal] = useState<ResetCredentialModalData | null>(null);
+  const [copiedReset, setCopiedReset] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const fetchDashboardData = async () => {
     setLoading(true);
@@ -102,6 +121,38 @@ export const TeacherDashboard: React.FC = () => {
   useEffect(() => {
     fetchDashboardData();
   }, [search, selectedSubject, selectedStatus]);
+
+  const handleResetStudentPassword = async (student: StudentRecord) => {
+    setResettingId(student.id);
+    setActionError(null);
+    setCopiedReset(false);
+    try {
+      const res = await api.post(`/teacher/students/${student.id}/reset-password`);
+      setResetModal(res.data);
+      setStudents((prev) =>
+        prev.map((s) =>
+          s.id === student.id ? { ...s, has_account: true, must_change_password: true } : s
+        )
+      );
+    } catch (err: any) {
+      setActionError(err.response?.data?.detail || `Failed to reset password for ${student.usn}`);
+    } finally {
+      setResettingId(null);
+    }
+  };
+
+  const handleCopyResetCredential = async () => {
+    if (!resetModal) return;
+    try {
+      await navigator.clipboard.writeText(
+        `USN: ${resetModal.username}\nTemporary Password: ${resetModal.temporary_password}`
+      );
+      setCopiedReset(true);
+      setTimeout(() => setCopiedReset(false), 2000);
+    } catch {
+      // Ignore if clipboard access is blocked
+    }
+  };
 
   const handleExport = async (type: 'excel' | 'pdf') => {
     try {
@@ -339,6 +390,11 @@ export const TeacherDashboard: React.FC = () => {
         </div>
 
         <div className="overflow-x-auto">
+          {actionError && (
+            <div className="m-4 bg-red-50 border border-red-200 text-red-700 px-3.5 py-2 rounded-lg text-xs">
+              {actionError}
+            </div>
+          )}
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200">
               <tr>
@@ -347,12 +403,13 @@ export const TeacherDashboard: React.FC = () => {
                 <th className="px-5 py-3">Department</th>
                 <th className="px-5 py-3">Subject Marks Breakdown</th>
                 <th className="px-5 py-3 text-center">Intervention Status</th>
+                <th className="px-5 py-3 text-right">Account Access</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {students.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-5 py-8 text-center text-slate-400">
+                  <td colSpan={6} className="px-5 py-8 text-center text-slate-400">
                     No student records matching current search and filter criteria.
                   </td>
                 </tr>
@@ -363,7 +420,14 @@ export const TeacherDashboard: React.FC = () => {
 
                   return (
                     <tr key={student.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="px-5 py-3.5 font-mono font-bold text-slate-900 whitespace-nowrap">{student.usn}</td>
+                      <td className="px-5 py-3.5 font-mono font-bold text-slate-900 whitespace-nowrap">
+                        <div>{student.usn}</div>
+                        {student.must_change_password && (
+                          <span className="inline-block mt-0.5 text-[10px] font-sans font-semibold bg-amber-50 text-amber-700 border border-amber-200 px-1.5 py-0.5 rounded">
+                            Temp Password Pending
+                          </span>
+                        )}
+                      </td>
                       <td className="px-5 py-3.5 font-semibold text-slate-800 whitespace-nowrap">{student.name}</td>
                       <td className="px-5 py-3.5 text-slate-500 whitespace-nowrap">{student.department} (Sem {student.semester})</td>
                       <td className="px-5 py-3.5">
@@ -399,6 +463,17 @@ export const TeacherDashboard: React.FC = () => {
                           </span>
                         )}
                       </td>
+                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={resettingId === student.id}
+                          onClick={() => handleResetStudentPassword(student)}
+                          className="inline-flex items-center space-x-1 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg border border-slate-200 text-xs font-semibold transition disabled:opacity-50"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-slate-600" />
+                          <span>{resettingId === student.id ? 'Resetting...' : 'Reset Password'}</span>
+                        </button>
+                      </td>
                     </tr>
                   );
                 })
@@ -407,6 +482,63 @@ export const TeacherDashboard: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {resetModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-md w-full overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-amber-50/70">
+              <div className="flex items-center space-x-2.5">
+                <KeyRound className="w-5 h-5 text-amber-700" />
+                <h3 className="text-base font-bold text-slate-900">Temporary Student Credentials</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetModal(null)}
+                className="text-slate-400 hover:text-slate-700"
+                aria-label="Close modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-600">{resetModal.message}</p>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-slate-500 font-medium">Student:</span>
+                  <span className="font-semibold text-slate-900">{resetModal.name}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 font-medium">USN (Username):</span>
+                  <span className="font-mono font-bold text-slate-900">{resetModal.username}</span>
+                </div>
+                <div className="flex justify-between items-center pt-1 border-t border-slate-200">
+                  <span className="text-slate-500 font-medium">Temporary Password:</span>
+                  <span className="font-mono font-bold text-sm text-brand-700 bg-white px-2.5 py-1 rounded border border-slate-300">
+                    {resetModal.temporary_password}
+                  </span>
+                </div>
+              </div>
+              <div className="flex justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={handleCopyResetCredential}
+                  className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold rounded-lg transition"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedReset ? 'Copied' : 'Copy Credentials'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResetModal(null)}
+                  className="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white font-semibold rounded-lg transition"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

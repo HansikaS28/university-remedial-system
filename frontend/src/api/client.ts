@@ -30,10 +30,17 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      // Clear token and redirect to login if session expired
+      // Clear token and redirect to login only when leaving protected pages
       localStorage.removeItem('token');
       localStorage.removeItem('user');
-      if (window.location.pathname !== '/login') {
+      const path = window.location.pathname;
+      const isAuthRoute =
+        path === '/login' ||
+        path.startsWith('/login/') ||
+        path.startsWith('/register') ||
+        path === '/forgot-password' ||
+        path === '/reset-password';
+      if (!isAuthRoute) {
         window.location.href = '/login';
       }
     }

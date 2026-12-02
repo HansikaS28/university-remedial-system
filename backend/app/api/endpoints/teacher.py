@@ -3,11 +3,13 @@ import shutil
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Response
 from fastapi.responses import StreamingResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.config import settings
+from app.core.security import get_password_hash, generate_temporary_password
 from app.models.models import (
-    Teacher, Student, Subject, StudentMark, EligibilityCriteria, MarksheetUpload, MarksheetRecord
+    User, Teacher, Student, Subject, StudentMark, EligibilityCriteria, MarksheetUpload, MarksheetRecord
 )
 from app.schemas.schemas import (
     TeacherDashboardStats,
@@ -16,7 +18,8 @@ from app.schemas.schemas import (
     SubjectRemedialList,
     EligibilityCriteriaResponse,
     EligibilityCriteriaUpdate,
-    SubjectResponse
+    SubjectResponse,
+    ResetStudentPasswordResponse
 )
 from app.api.deps import get_current_teacher
 from app.services.file_parser import FileParserService
@@ -121,7 +124,9 @@ def confirm_marksheet(
         "message": "Marksheet processed and students segregated successfully",
         "upload_id": upload_record.id,
         "processed_students": result["processed_students"],
-        "total_evaluations": result["total_evaluations"]
+        "total_evaluations": result["total_evaluations"],
+        "provisioned_accounts_count": len(result.get("provisioned_accounts", [])),
+        "provisioned_accounts": result.get("provisioned_accounts", []),
     }
 
 @router.get("/students")
@@ -194,6 +199,9 @@ def list_students(
                 "name": s.name,
                 "department": s.department,
                 "semester": s.semester,
+                "has_account": bool(s.user),
+                "account_username": s.user.username if s.user else None,
+                "must_change_password": bool(s.user.must_change_password) if s.user else False,
                 "marks": marks_list,
                 "remedial_count": remedial_count,
                 "is_eligible": is_eligible
@@ -260,6 +268,9 @@ def list_students(
             "name": s.name,
             "department": s.department,
             "semester": s.semester,
+            "has_account": bool(s.user),
+            "account_username": s.user.username if s.user else None,
+            "must_change_password": bool(s.user.must_change_password) if s.user else False,
             "marks": marks_list,
             "remedial_count": remedial_count,
             "is_eligible": is_eligible
@@ -267,6 +278,62 @@ def list_students(
 
     db.commit()
     return results
+
+@router.post("/students/{student_id}/reset-password", response_model=ResetStudentPasswordResponse)
+def reset_student_password(
+    student_id: int,
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db)
+):
+    student = db.query(Student).filter(Student.id == student_id).first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    temp_password = generate_temporary_password()
+    hashed_pwd = get_password_hash(temp_password)
+
+    user = student.user
+    if user:
+        if user.role != "STUDENT":
+            raise HTTPException(status_code=400, detail="Cannot reset password for a non-student account")
+        user.hashed_password = hashed_pwd
+        user.must_change_password = True
+        user.is_active = True
+    else:
+        existing_user = db.query(User).filter(func.upper(User.username) == student.usn.upper()).first()
+        if existing_user:
+            if existing_user.role != "STUDENT":
+                raise HTTPException(status_code=400, detail="Username conflict with non-student account")
+            user = existing_user
+            user.hashed_password = hashed_pwd
+            user.must_change_password = True
+            user.is_active = True
+        else:
+            candidate_email = f"{student.usn.lower()}@university.edu"
+            email_taken = db.query(User.id).filter(func.lower(User.email) == candidate_email).first() is not None
+            user = User(
+                username=student.usn,
+                email=None if email_taken else candidate_email,
+                hashed_password=hashed_pwd,
+                role="STUDENT",
+                is_active=True,
+                must_change_password=True
+            )
+            db.add(user)
+            db.flush()
+        student.user_id = user.id
+
+    db.commit()
+
+    return ResetStudentPasswordResponse(
+        student_id=student.id,
+        usn=student.usn,
+        name=student.name,
+        username=user.username,
+        temporary_password=temp_password,
+        must_change_password=True,
+        message="Temporary password generated. This password is shown only once and must be changed on next login."
+    )
 
 @router.get("/remedial-lists", response_model=List[SubjectRemedialList])
 def get_remedial_lists(

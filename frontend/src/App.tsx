@@ -4,6 +4,11 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
 import { Login } from './pages/Login';
+import { ChangePassword } from './pages/ChangePassword';
+import { StudentRegister } from './pages/StudentRegister';
+import { TeacherRegister } from './pages/TeacherRegister';
+import { ForgotPassword } from './pages/ForgotPassword';
+import { TeacherApprovals } from './pages/admin/TeacherApprovals';
 import { TeacherDashboard } from './pages/teacher/TeacherDashboard';
 import { UploadMarksheet } from './pages/teacher/UploadMarksheet';
 import { RemedialLists } from './pages/teacher/RemedialLists';
@@ -13,12 +18,20 @@ import { StudentDashboard } from './pages/student/StudentDashboard';
 import { StudentMarks } from './pages/student/StudentMarks';
 import { StudentSchedule } from './pages/student/StudentSchedule';
 
-const ProtectedLayout: React.FC<{ allowedRole?: 'TEACHER' | 'STUDENT'; children: React.ReactNode }> = ({
+const ProtectedLayout: React.FC<{
+  allowedRole?: 'TEACHER' | 'STUDENT' | 'ADMIN';
+  requireAdmin?: boolean;
+  allowMustChangePassword?: boolean;
+  children: React.ReactNode;
+}> = ({
   allowedRole,
+  requireAdmin = false,
+  allowMustChangePassword = false,
   children,
 }) => {
   const { user, isAuthenticated, loading } = useAuth();
   const location = useLocation();
+  const isAdmin = Boolean(user?.is_admin || user?.role === 'ADMIN');
 
   if (loading) {
     return (
@@ -32,8 +45,27 @@ const ProtectedLayout: React.FC<{ allowedRole?: 'TEACHER' | 'STUDENT'; children:
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
+  if (user.must_change_password && !allowMustChangePassword) {
+    return <Navigate to="/change-password" replace />;
+  }
+
+  if (requireAdmin && !isAdmin) {
+    return (
+      <Navigate
+        to={user.role === 'TEACHER' ? '/teacher/dashboard' : '/student/dashboard'}
+        replace
+      />
+    );
+  }
+
   if (allowedRole && user.role !== allowedRole) {
-    return <Navigate to={user.role === 'TEACHER' ? '/teacher/dashboard' : '/student/dashboard'} replace />;
+    const fallback =
+      user.role === 'ADMIN'
+        ? '/admin/teacher-approvals'
+        : user.role === 'TEACHER'
+        ? '/teacher/dashboard'
+        : '/student/dashboard';
+    return <Navigate to={fallback} replace />;
   }
 
   return (
@@ -54,6 +86,8 @@ const RootRedirect: React.FC = () => {
 
   if (loading) return null;
   if (!isAuthenticated || !user) return <Navigate to="/login" replace />;
+  if (user.must_change_password) return <Navigate to="/change-password" replace />;
+  if (user.role === 'ADMIN') return <Navigate to="/admin/teacher-approvals" replace />;
   return <Navigate to={user.role === 'TEACHER' ? '/teacher/dashboard' : '/student/dashboard'} replace />;
 };
 
@@ -63,7 +97,29 @@ export const App: React.FC = () => {
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/login/student" element={<Login initialRole="STUDENT" />} />
+          <Route path="/login/teacher" element={<Login initialRole="TEACHER" />} />
+          <Route path="/register/student" element={<StudentRegister />} />
+          <Route path="/register/teacher" element={<TeacherRegister />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/reset-password" element={<ForgotPassword />} />
           <Route path="/" element={<RootRedirect />} />
+          <Route
+            path="/admin/teacher-approvals"
+            element={
+              <ProtectedLayout requireAdmin>
+                <TeacherApprovals />
+              </ProtectedLayout>
+            }
+          />
+          <Route
+            path="/change-password"
+            element={
+              <ProtectedLayout allowMustChangePassword>
+                <ChangePassword />
+              </ProtectedLayout>
+            }
+          />
 
           {/* Teacher Routes */}
           <Route

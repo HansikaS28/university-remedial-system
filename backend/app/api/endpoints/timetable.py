@@ -22,8 +22,13 @@ def get_schedules(
 ):
     query = db.query(RemedialClass).join(Subject).filter(Subject.semester == semester)
 
-    # If student, show ONLY published classes
+    # If student, require password change completion first and show ONLY published classes
     if current_user.role == "STUDENT":
+        if current_user.must_change_password:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Password change required before accessing student portal."
+            )
         query = query.filter(RemedialClass.is_published == True)
 
     classes = query.order_by(RemedialClass.session_date.asc(), RemedialClass.start_time.asc()).all()

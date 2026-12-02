@@ -9,12 +9,16 @@ import {
   Calendar,
   BookOpen,
   Award,
-  CheckCircle2
+  CheckCircle2,
+  KeyRound,
+  UserCheck
 } from 'lucide-react';
 
 export const Sidebar: React.FC = () => {
   const { user } = useAuth();
+  const isAdmin = Boolean(user?.is_admin || user?.role === 'ADMIN');
   const isTeacher = user?.role === 'TEACHER';
+  const mustChangePassword = Boolean(user?.must_change_password);
 
   const teacherNav = [
     { name: 'Dashboard', path: '/teacher/dashboard', icon: LayoutDashboard },
@@ -24,13 +28,23 @@ export const Sidebar: React.FC = () => {
     { name: 'Timetable Manager', path: '/teacher/timetable', icon: Calendar },
   ];
 
+  const adminNav = [
+    { name: 'Teacher Approvals', path: '/admin/teacher-approvals', icon: UserCheck },
+  ];
+
   const studentNav = [
     { name: 'My Dashboard', path: '/student/dashboard', icon: LayoutDashboard },
     { name: 'Marks & Eligibility', path: '/student/marks', icon: BookOpen },
     { name: 'Remedial Schedule', path: '/student/schedule', icon: Calendar },
   ];
 
-  const navItems = isTeacher ? teacherNav : studentNav;
+  const navItems = mustChangePassword
+    ? [{ name: 'Change Password', path: '/change-password', icon: KeyRound }]
+    : [
+        ...(isTeacher ? teacherNav : isAdmin ? [] : studentNav),
+        ...(isAdmin ? adminNav : []),
+        { name: 'Change Password', path: '/change-password', icon: KeyRound },
+      ];
 
   return (
     <aside className="w-64 bg-slate-900 text-slate-300 flex-shrink-0 min-h-[calc(100vh-4rem)] flex flex-col justify-between">
