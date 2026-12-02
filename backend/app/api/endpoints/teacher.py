@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.config import settings
 from app.models.models import (
-    Teacher, Student, Subject, StudentMark, EligibilityCriteria, MarksheetUpload
+    Teacher, Student, Subject, StudentMark, EligibilityCriteria, MarksheetUpload, MarksheetRecord
 )
 from app.schemas.schemas import (
     TeacherDashboardStats,
@@ -22,16 +22,18 @@ from app.api.deps import get_current_teacher
 from app.services.file_parser import FileParserService
 from app.services.marks_analyzer import MarksAnalyzerService
 from app.services.export_service import ExportService
+from app.services.timetable_service import TimetableService
 
 router = APIRouter()
 
 @router.get("/dashboard", response_model=TeacherDashboardStats)
 def get_dashboard(
     semester: int = Query(5, ge=1, le=8),
+    upload_id: Optional[int] = None,
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    return MarksAnalyzerService.get_dashboard_stats(db, semester=semester)
+    return MarksAnalyzerService.get_dashboard_stats(db, semester=semester, upload_id=upload_id)
 
 @router.post("/upload-marksheet", response_model=MarksheetPreviewResponse)
 async def upload_marksheet(
@@ -74,33 +76,46 @@ def confirm_marksheet(
     if not req.records:
         raise HTTPException(status_code=400, detail="Cannot save empty marksheet records.")
 
-    # Record upload history
-    upload_record = MarksheetUpload(
-        filename=req.filename,
-        file_type=req.file_type,
-        uploaded_by_teacher_id=current_teacher.id,
-        total_records=len(req.records),
-        status="COMPLETED"
-    )
-    db.add(upload_record)
-    db.flush()
-
-    # Convert records to dict
-    records_dict = [r.model_dump() for r in req.records]
-
-    # Evaluate and store marks
+    # Evaluate, store marks, and sync timetable enrollments atomically
     try:
+        upload_record = MarksheetUpload(
+            filename=req.filename,
+            file_type=req.file_type,
+            uploaded_by_teacher_id=current_teacher.id,
+            total_records=len(req.records),
+            status="COMPLETED"
+        )
+        db.add(upload_record)
+        db.flush()
+
+        records_dict = [r.model_dump() for r in req.records]
+
         result = MarksAnalyzerService.evaluate_and_save_marks(
             db=db,
             records=records_dict,
             criteria_map=req.criteria,
             marksheet_id=upload_record.id,
             max_marks_map=req.max_marks_map,
-            default_max_marks=req.default_max_marks
+            default_max_marks=req.default_max_marks,
+            auto_commit=False
         )
+
+        TimetableService.sync_enrollments_for_upload(
+            db=db,
+            upload_id=upload_record.id,
+            auto_commit=False
+        )
+
+        db.commit()
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
 
     return {
         "message": "Marksheet processed and students segregated successfully",
@@ -115,9 +130,78 @@ def list_students(
     subject: Optional[str] = None,
     status: Optional[str] = None,
     semester: int = Query(5, ge=1, le=8),
+    upload_id: Optional[int] = None,
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
+    active_upload = MarksAnalyzerService.get_latest_completed_upload(db, upload_id=upload_id)
+    results = []
+
+    if active_upload is not None:
+        batch_rows = MarksAnalyzerService.get_upload_batch_records(
+            db, active_upload.id, semester=semester
+        )
+        search_lower = search.strip().lower() if search else None
+        grouped_students: Dict[int, Dict[str, Any]] = {}
+
+        for r in batch_rows:
+            s = r.student
+            if search_lower and (search_lower not in s.usn.lower() and search_lower not in s.name.lower()):
+                continue
+
+            if s.id not in grouped_students:
+                grouped_students[s.id] = {
+                    "student": s,
+                    "marks": []
+                }
+
+            actual_max, effective_min, eval_status = MarksAnalyzerService._resolve_batch_row_metrics(
+                db, r, semester
+            )
+            grouped_students[s.id]["marks"].append({
+                "subject_code": r.subject.code,
+                "subject_name": r.subject.name,
+                "marks_obtained": r.marks_obtained,
+                "max_marks": actual_max,
+                "min_criteria": effective_min,
+                "status": eval_status
+            })
+
+        for entry in grouped_students.values():
+            s = entry["student"]
+            marks_list = entry["marks"]
+            remedial_count = sum(1 for m in marks_list if m["status"] == "REMEDIAL REQUIRED")
+            is_eligible = (remedial_count == 0 and len(marks_list) > 0)
+
+            if subject:
+                sub_matches = any(
+                    subject.lower() in m["subject_code"].lower() or subject.lower() in m["subject_name"].lower()
+                    for m in marks_list
+                )
+                if not sub_matches:
+                    continue
+
+            if status:
+                status_upper = status.upper().strip()
+                if status_upper == "ELIGIBLE" and not is_eligible:
+                    continue
+                elif status_upper == "REMEDIAL REQUIRED" and is_eligible:
+                    continue
+
+            results.append({
+                "id": s.id,
+                "usn": s.usn,
+                "name": s.name,
+                "department": s.department,
+                "semester": s.semester,
+                "marks": marks_list,
+                "remedial_count": remedial_count,
+                "is_eligible": is_eligible
+            })
+
+        return results
+
+    # Fallback when no confirmed MarksheetUpload exists (e.g., seeded demo DB)
     query = db.query(Student).filter(Student.semester == semester)
 
     if search:
@@ -129,8 +213,6 @@ def list_students(
     # Load active criteria map for the semester to guarantee single source of truth
     criteria_list = db.query(EligibilityCriteria).filter(EligibilityCriteria.semester == semester).all()
     criteria_map = {c.subject_id: (c.min_marks, c.max_marks) for c in criteria_list}
-
-    results = []
 
     for s in students:
         marks_list = []
@@ -189,10 +271,11 @@ def list_students(
 @router.get("/remedial-lists", response_model=List[SubjectRemedialList])
 def get_remedial_lists(
     semester: int = Query(5, ge=1, le=8),
+    upload_id: Optional[int] = None,
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    return MarksAnalyzerService.get_subject_remedial_lists(db, semester=semester)
+    return MarksAnalyzerService.get_subject_remedial_lists(db, semester=semester, upload_id=upload_id)
 
 @router.get("/criteria", response_model=List[EligibilityCriteriaResponse])
 def get_criteria(
@@ -228,6 +311,7 @@ def update_criteria(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
+    active_upload = MarksAnalyzerService.get_latest_completed_upload(db)
     for u in criteria_updates:
         if u.max_marks <= 0:
             raise HTTPException(status_code=400, detail="Maximum marks must be greater than 0.")
@@ -260,6 +344,23 @@ def update_criteria(
             m.status = MarksAnalyzerService.calculate_status(
                 m.marks_obtained, u.min_marks, m.max_marks, u.max_marks
             )
+
+        # Re-evaluate ONLY the latest confirmed upload's MarksheetRecord rows; preserve historical uploads
+        if active_upload is not None:
+            latest_recs = db.query(MarksheetRecord).filter(
+                MarksheetRecord.marksheet_id == active_upload.id,
+                MarksheetRecord.subject_id == u.subject_id
+            ).all()
+            for r in latest_recs:
+                eff_min = MarksAnalyzerService.get_effective_min_criteria(
+                    u.min_marks, r.max_marks, u.max_marks
+                )
+                r.min_criteria = eff_min
+                r.status = MarksAnalyzerService.calculate_status(r.marks_obtained, eff_min)
+
+    if active_upload is not None:
+        db.flush()
+        TimetableService.sync_enrollments_for_upload(db, active_upload.id, auto_commit=False)
 
     db.commit()
     return {"message": "Criteria updated and marks re-evaluated successfully"}

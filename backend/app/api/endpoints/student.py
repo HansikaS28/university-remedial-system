@@ -29,32 +29,28 @@ def get_student_remedial_schedule(
     current_student: Student = Depends(get_current_student),
     db: Session = Depends(get_db)
 ):
-    # 1. Check student's remedial status
-    remedial_marks = db.query(StudentMark).filter(
-        StudentMark.student_id == current_student.id,
-        StudentMark.status == "REMEDIAL REQUIRED"
-    ).all()
+    # Derive remedial subjects from the student's active batch report so dashboard, marks, and schedule agree
+    report = MarksAnalyzerService.get_student_report(db, current_student.id)
 
-    total_marks = db.query(StudentMark).filter(
-        StudentMark.student_id == current_student.id
-    ).count()
-
-    if total_marks > 0 and len(remedial_marks) == 0:
+    if report.total_subjects > 0 and report.remedial_count == 0:
         return {
             "status": "ALL_ELIGIBLE",
             "message": "Congratulations! You are eligible in all subjects. No remedial classes are assigned.",
             "schedules": []
         }
 
-    if not remedial_marks:
+    remedial_details = [m for m in report.marks if m.status == "REMEDIAL REQUIRED"]
+    if not remedial_details:
         return {
             "status": "NO_RECORDS",
             "message": "No academic marks records found. Please check back after marksheet publication.",
             "schedules": []
         }
 
-    # Student has remedial subjects
-    remedial_subject_ids = [m.subject_id for m in remedial_marks]
+    remedial_codes = [m.subject_code for m in remedial_details]
+    remedial_subject_ids = [
+        s.id for s in db.query(Subject).filter(Subject.code.in_(remedial_codes)).all()
+    ]
 
     # Find published remedial classes for these subjects
     published_classes = db.query(RemedialClass).filter(
@@ -80,7 +76,7 @@ def get_student_remedial_schedule(
         return {
             "status": "SCHEDULE_PENDING",
             "message": "You require remedial support in one or more subjects. Faculty schedules are currently being finalized and will be published shortly.",
-            "remedial_subjects": [m.subject.name for m in remedial_marks],
+            "remedial_subjects": [m.subject_name for m in remedial_details],
             "schedules": []
         }
 

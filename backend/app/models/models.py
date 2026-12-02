@@ -91,6 +91,28 @@ class MarksheetUpload(Base):
 
     teacher = relationship("Teacher", back_populates="uploaded_marksheets")
     marks = relationship("StudentMark", back_populates="marksheet")
+    records = relationship("MarksheetRecord", back_populates="marksheet", cascade="all, delete-orphan")
+
+
+class MarksheetRecord(Base):
+    """Immutable per-upload mark record preserving historical marksheet batches."""
+    __tablename__ = "marksheet_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    marksheet_id = Column(Integer, ForeignKey("marksheet_uploads.id", ondelete="CASCADE"), nullable=False, index=True)
+    student_id = Column(Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject_id = Column(Integer, ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True)
+    marks_obtained = Column(Float, nullable=False)
+    max_marks = Column(Float, nullable=False, default=100.0)
+    min_criteria = Column(Float, nullable=False, default=40.0)
+    status = Column(String(50), nullable=False, default="PENDING") # ELIGIBLE or REMEDIAL REQUIRED
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint('marksheet_id', 'student_id', 'subject_id', name='uix_marksheet_student_subject'),)
+
+    marksheet = relationship("MarksheetUpload", back_populates="records")
+    student = relationship("Student")
+    subject = relationship("Subject")
 
 
 class StudentMark(Base):

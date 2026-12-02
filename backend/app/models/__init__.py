@@ -5,6 +5,7 @@ from app.models.models import (
     Subject,
     EligibilityCriteria,
     MarksheetUpload,
+    MarksheetRecord,
     StudentMark,
     RemedialClass,
     RemedialEnrollment

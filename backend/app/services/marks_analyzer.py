@@ -1,6 +1,9 @@
 from typing import List, Dict, Any, Tuple, Optional
 from sqlalchemy.orm import Session
-from app.models.models import User, Student, Teacher, Subject, StudentMark, EligibilityCriteria, RemedialClass, MarksheetUpload
+from app.models.models import (
+    User, Student, Teacher, Subject, StudentMark,
+    EligibilityCriteria, RemedialClass, MarksheetUpload, MarksheetRecord
+)
 from app.core.security import get_password_hash
 from app.schemas.schemas import (
     StudentMarksResponse,
@@ -54,7 +57,8 @@ class MarksAnalyzerService:
         criteria_map: Dict[str, float],
         marksheet_id: Optional[int] = None,
         max_marks_map: Optional[Dict[str, float]] = None,
-        default_max_marks: Optional[float] = None
+        default_max_marks: Optional[float] = None,
+        auto_commit: bool = True
     ) -> Dict[str, Any]:
         """
         Processes extracted student marks records.
@@ -251,7 +255,8 @@ class MarksAnalyzerService:
                     )
 
                 min_req = subject_min_cache[sub_name]
-                status = MarksAnalyzerService.calculate_status(mark_val, min_req, actual_max, crit_max)
+                effective_min = MarksAnalyzerService.get_effective_min_criteria(min_req, actual_max, crit_max)
+                status = MarksAnalyzerService.calculate_status(mark_val, effective_min)
 
                 mark_rec = db.query(StudentMark).filter(
                     StudentMark.student_id == student.id,
@@ -274,18 +279,161 @@ class MarksAnalyzerService:
                     mark_rec.max_marks = actual_max
                     mark_rec.status = status
 
+                if marksheet_id is not None:
+                    batch_rec = db.query(MarksheetRecord).filter(
+                        MarksheetRecord.marksheet_id == marksheet_id,
+                        MarksheetRecord.student_id == student.id,
+                        MarksheetRecord.subject_id == sub.id
+                    ).first()
+                    if not batch_rec:
+                        batch_rec = MarksheetRecord(
+                            marksheet_id=marksheet_id,
+                            student_id=student.id,
+                            subject_id=sub.id,
+                            marks_obtained=mark_val,
+                            max_marks=actual_max,
+                            min_criteria=effective_min,
+                            status=status
+                        )
+                        db.add(batch_rec)
+                    else:
+                        batch_rec.marks_obtained = mark_val
+                        batch_rec.max_marks = actual_max
+                        batch_rec.min_criteria = effective_min
+                        batch_rec.status = status
+
                 total_evaluations += 1
 
-        db.commit()
+        if auto_commit:
+            db.commit()
+        else:
+            db.flush()
         return {
             "processed_students": processed_students,
             "total_evaluations": total_evaluations
         }
 
     @staticmethod
-    def get_subject_remedial_lists(db: Session, semester: int = 5) -> List[SubjectRemedialList]:
+    def get_latest_completed_upload(db: Session, upload_id: Optional[int] = None) -> Optional[MarksheetUpload]:
+        if upload_id is not None:
+            return db.query(MarksheetUpload).filter(MarksheetUpload.id == upload_id).first()
+        return db.query(MarksheetUpload).filter(
+            MarksheetUpload.status == "COMPLETED"
+        ).order_by(MarksheetUpload.upload_date.desc(), MarksheetUpload.id.desc()).first()
+
+    @staticmethod
+    def get_upload_batch_records(
+        db: Session,
+        upload_id: int,
+        semester: Optional[int] = None,
+        student_id: Optional[int] = None
+    ) -> List[Any]:
+        """
+        Return immutable MarksheetRecord rows for a given upload batch, or fall back to
+        StudentMark rows tagged with that marksheet_id for legacy uploads.
+        """
+        has_batch_records = db.query(MarksheetRecord.id).filter(
+            MarksheetRecord.marksheet_id == upload_id
+        ).first() is not None
+
+        if has_batch_records:
+            q = db.query(MarksheetRecord).join(Student).join(Subject).filter(
+                MarksheetRecord.marksheet_id == upload_id
+            )
+            if semester is not None:
+                q = q.filter(Student.semester == semester)
+            if student_id is not None:
+                q = q.filter(MarksheetRecord.student_id == student_id)
+            return q.order_by(MarksheetRecord.id.asc()).all()
+
+        # Fallback for legacy uploads recorded before marksheet_records table existed
+        legacy_q = db.query(StudentMark).join(Student).join(Subject).filter(
+            StudentMark.marksheet_id == upload_id
+        )
+        if semester is not None:
+            legacy_q = legacy_q.filter(Student.semester == semester)
+        if student_id is not None:
+            legacy_q = legacy_q.filter(StudentMark.student_id == student_id)
+        return legacy_q.order_by(StudentMark.id.asc()).all()
+
+    @staticmethod
+    def _resolve_batch_row_metrics(db: Session, row: Any, semester: int) -> Tuple[float, float, str]:
+        """Extract (max_marks, effective_min_criteria, status) uniformly for MarksheetRecord or StudentMark."""
+        if isinstance(row, MarksheetRecord):
+            actual_max = row.max_marks if row.max_marks and row.max_marks > 0 else 100.0
+            return actual_max, row.min_criteria, row.status
+
+        crit = db.query(EligibilityCriteria).filter(
+            EligibilityCriteria.subject_id == row.subject_id,
+            EligibilityCriteria.semester == semester
+        ).first()
+        min_c = crit.min_marks if crit else 40.0
+        crit_max = crit.max_marks if crit and crit.max_marks > 0 else None
+        actual_max = row.max_marks if row.max_marks and row.max_marks > 0 else (crit_max or 100.0)
+        eff_min = MarksAnalyzerService.get_effective_min_criteria(min_c, actual_max, crit_max)
+        status = MarksAnalyzerService.calculate_status(row.marks_obtained, eff_min)
+        return actual_max, eff_min, status
+
+    @staticmethod
+    def get_subject_remedial_lists(
+        db: Session,
+        semester: int = 5,
+        upload_id: Optional[int] = None
+    ) -> List[SubjectRemedialList]:
+        active_upload = MarksAnalyzerService.get_latest_completed_upload(db, upload_id=upload_id)
+
+        if active_upload is not None:
+            batch_rows = MarksAnalyzerService.get_upload_batch_records(
+                db, active_upload.id, semester=semester
+            )
+            grouped_by_subject: Dict[int, Dict[str, Any]] = {}
+            for r in batch_rows:
+                sub = r.subject
+                if sub.id not in grouped_by_subject:
+                    grouped_by_subject[sub.id] = {
+                        "subject": sub,
+                        "rows": []
+                    }
+                grouped_by_subject[sub.id]["rows"].append(r)
+
+            result: List[SubjectRemedialList] = []
+            for entry in grouped_by_subject.values():
+                sub = entry["subject"]
+                rows = entry["rows"]
+
+                first_max, first_min, _ = MarksAnalyzerService._resolve_batch_row_metrics(db, rows[0], semester)
+                student_entries = []
+                for r in sorted(rows, key=lambda x: x.marks_obtained):
+                    actual_max, eff_min, status = MarksAnalyzerService._resolve_batch_row_metrics(db, r, semester)
+                    if status != "REMEDIAL REQUIRED":
+                        continue
+                    student = r.student
+                    deficit = round(max(0.0, eff_min - r.marks_obtained), 2)
+                    student_entries.append(SubjectRemedialStudent(
+                        student_id=student.id,
+                        usn=student.usn,
+                        name=student.name,
+                        department=student.department,
+                        semester=student.semester,
+                        marks_obtained=r.marks_obtained,
+                        max_marks=actual_max,
+                        min_criteria=eff_min,
+                        deficit=deficit
+                    ))
+
+                result.append(SubjectRemedialList(
+                    subject_code=sub.code,
+                    subject_name=sub.name,
+                    min_criteria=first_min,
+                    max_marks=first_max,
+                    total_remedial_students=len(student_entries),
+                    students=student_entries
+                ))
+            return result
+
+        # Fallback when no confirmed MarksheetUpload exists (e.g., seeded demo DB)
         subjects = db.query(Subject).filter(Subject.semester == semester).all()
-        result: List[SubjectRemedialList] = []
+        result = []
 
         for sub in subjects:
             crit = db.query(EligibilityCriteria).filter(
@@ -330,48 +478,93 @@ class MarksAnalyzerService:
         return result
 
     @staticmethod
-    def get_student_report(db: Session, student_id: int) -> StudentMarksResponse:
+    def get_student_report(
+        db: Session,
+        student_id: int,
+        upload_id: Optional[int] = None
+    ) -> StudentMarksResponse:
         student = db.query(Student).filter(Student.id == student_id).first()
         if not student:
             raise ValueError("Student not found")
 
-        marks = db.query(StudentMark).join(Subject).filter(
-            StudentMark.student_id == student.id
-        ).all()
-
+        active_upload = MarksAnalyzerService.get_latest_completed_upload(db, upload_id=upload_id)
         mark_details: List[StudentSubjectMarkDetail] = []
         eligible_count = 0
         remedial_count = 0
 
-        for m in marks:
-            crit = db.query(EligibilityCriteria).filter(
-                EligibilityCriteria.subject_id == m.subject_id,
-                EligibilityCriteria.semester == student.semester
-            ).first()
-            min_c = crit.min_marks if crit else 40.0
-            crit_max = crit.max_marks if crit and crit.max_marks > 0 else None
-            actual_max = m.max_marks if m.max_marks and m.max_marks > 0 else (crit_max or 100.0)
-            effective_min = MarksAnalyzerService.get_effective_min_criteria(min_c, actual_max, crit_max)
+        if active_upload is not None:
+            batch_rows = MarksAnalyzerService.get_upload_batch_records(
+                db, active_upload.id, student_id=student.id
+            )
 
-            status = MarksAnalyzerService.calculate_status(m.marks_obtained, effective_min)
-            if m.status != status:
-                m.status = status
+            if not batch_rows and upload_id is None:
+                # If student was not in the global latest upload, find their own most recent upload
+                # across both MarksheetRecord and legacy StudentMark.marksheet_id without mixing batches.
+                latest_rec_upload = db.query(MarksheetUpload).join(MarksheetRecord).filter(
+                    MarksheetRecord.student_id == student.id,
+                    MarksheetUpload.status == "COMPLETED"
+                ).order_by(MarksheetUpload.upload_date.desc(), MarksheetUpload.id.desc()).first()
 
-            if status == "ELIGIBLE":
-                eligible_count += 1
-            else:
-                remedial_count += 1
+                latest_legacy_upload = db.query(MarksheetUpload).join(StudentMark).filter(
+                    StudentMark.student_id == student.id,
+                    MarksheetUpload.status == "COMPLETED"
+                ).order_by(MarksheetUpload.upload_date.desc(), MarksheetUpload.id.desc()).first()
 
-            mark_details.append(StudentSubjectMarkDetail(
-                subject_code=m.subject.code,
-                subject_name=m.subject.name,
-                marks_obtained=m.marks_obtained,
-                max_marks=actual_max,
-                min_criteria=effective_min,
-                status=status
-            ))
+                candidates = [u for u in (latest_rec_upload, latest_legacy_upload) if u is not None]
+                if candidates:
+                    chosen_upload = max(candidates, key=lambda u: (u.upload_date, u.id))
+                    batch_rows = MarksAnalyzerService.get_upload_batch_records(
+                        db, chosen_upload.id, student_id=student.id
+                    )
 
-        db.commit()
+            for r in batch_rows:
+                actual_max, effective_min, status = MarksAnalyzerService._resolve_batch_row_metrics(
+                    db, r, student.semester
+                )
+                if r.status != status:
+                    r.status = status
+
+                if status == "ELIGIBLE":
+                    eligible_count += 1
+                else:
+                    remedial_count += 1
+
+                mark_details.append(StudentSubjectMarkDetail(
+                    subject_code=r.subject.code,
+                    subject_name=r.subject.name,
+                    marks_obtained=r.marks_obtained,
+                    max_marks=actual_max,
+                    min_criteria=effective_min,
+                    status=status
+                ))
+            db.commit()
+        else:
+            # Fallback when no confirmed MarksheetUpload exists (e.g., seeded demo DB)
+            marks = db.query(StudentMark).join(Subject).filter(
+                StudentMark.student_id == student.id
+            ).all()
+
+            for m in marks:
+                actual_max, effective_min, status = MarksAnalyzerService._resolve_batch_row_metrics(
+                    db, m, student.semester
+                )
+                if m.status != status:
+                    m.status = status
+
+                if status == "ELIGIBLE":
+                    eligible_count += 1
+                else:
+                    remedial_count += 1
+
+                mark_details.append(StudentSubjectMarkDetail(
+                    subject_code=m.subject.code,
+                    subject_name=m.subject.name,
+                    marks_obtained=m.marks_obtained,
+                    max_marks=actual_max,
+                    min_criteria=effective_min,
+                    status=status
+                ))
+            db.commit()
 
         return StudentMarksResponse(
             student_id=student.id,
@@ -387,44 +580,98 @@ class MarksAnalyzerService:
         )
 
     @staticmethod
-    def get_dashboard_stats(db: Session, semester: int = 5) -> TeacherDashboardStats:
-        students = db.query(Student).filter(Student.semester == semester).all()
-        total_students = len(students)
-
-        remedial_student_ids = db.query(StudentMark.student_id).filter(
-            StudentMark.status == "REMEDIAL REQUIRED"
-        ).distinct().all()
-        remedial_count = len(remedial_student_ids)
-        eligible_students = max(0, total_students - remedial_count)
-
-        subjects = db.query(Subject).filter(Subject.semester == semester).all()
+    def get_dashboard_stats(
+        db: Session,
+        semester: int = 5,
+        upload_id: Optional[int] = None
+    ) -> TeacherDashboardStats:
+        active_upload = MarksAnalyzerService.get_latest_completed_upload(db, upload_id=upload_id)
         subject_breakdown = []
 
-        for sub in subjects:
-            crit = db.query(EligibilityCriteria).filter(
-                EligibilityCriteria.subject_id == sub.id,
-                EligibilityCriteria.semester == semester
-            ).first()
-            min_c = crit.min_marks if crit else 40.0
+        if active_upload is not None:
+            batch_rows = MarksAnalyzerService.get_upload_batch_records(
+                db, active_upload.id, semester=semester
+            )
+            student_ids = set()
+            remedial_student_ids = set()
+            by_subject: Dict[int, Dict[str, Any]] = {}
 
-            total_evaluated = db.query(StudentMark).filter(StudentMark.subject_id == sub.id).count()
-            rem_count = db.query(StudentMark).filter(
-                StudentMark.subject_id == sub.id,
+            for r in batch_rows:
+                student_ids.add(r.student_id)
+                _, eff_min, status = MarksAnalyzerService._resolve_batch_row_metrics(db, r, semester)
+                if status == "REMEDIAL REQUIRED":
+                    remedial_student_ids.add(r.student_id)
+
+                sub = r.subject
+                if sub.id not in by_subject:
+                    by_subject[sub.id] = {
+                        "subject": sub,
+                        "min_criteria": eff_min,
+                        "total": 0,
+                        "remedial": 0
+                    }
+                by_subject[sub.id]["total"] += 1
+                if status == "REMEDIAL REQUIRED":
+                    by_subject[sub.id]["remedial"] += 1
+
+            total_students = len(student_ids)
+            remedial_count = len(remedial_student_ids)
+            eligible_students = max(0, total_students - remedial_count)
+            total_subjects = len(by_subject)
+
+            for item in by_subject.values():
+                sub = item["subject"]
+                tot = item["total"]
+                rem = item["remedial"]
+                subject_breakdown.append({
+                    "subject_code": sub.code,
+                    "subject_name": sub.name,
+                    "min_criteria": item["min_criteria"],
+                    "total_students": tot,
+                    "remedial_count": rem,
+                    "eligible_count": max(0, tot - rem),
+                    "remedial_percentage": round((rem / tot * 100) if tot > 0 else 0, 1)
+                })
+        else:
+            students = db.query(Student).filter(Student.semester == semester).all()
+            total_students = len(students)
+
+            remedial_student_ids = db.query(StudentMark.student_id).filter(
                 StudentMark.status == "REMEDIAL REQUIRED"
-            ).count()
-            pass_count = max(0, total_evaluated - rem_count)
+            ).distinct().all()
+            remedial_count = len(remedial_student_ids)
+            eligible_students = max(0, total_students - remedial_count)
 
-            subject_breakdown.append({
-                "subject_code": sub.code,
-                "subject_name": sub.name,
-                "min_criteria": min_c,
-                "total_students": total_evaluated,
-                "remedial_count": rem_count,
-                "eligible_count": pass_count,
-                "remedial_percentage": round((rem_count / total_evaluated * 100) if total_evaluated > 0 else 0, 1)
-            })
+            subjects = db.query(Subject).filter(Subject.semester == semester).all()
+            total_subjects = len(subjects)
 
-        recent_uploads_q = db.query(MarksheetUpload).order_by(MarksheetUpload.upload_date.desc()).limit(5).all()
+            for sub in subjects:
+                crit = db.query(EligibilityCriteria).filter(
+                    EligibilityCriteria.subject_id == sub.id,
+                    EligibilityCriteria.semester == semester
+                ).first()
+                min_c = crit.min_marks if crit else 40.0
+
+                total_evaluated = db.query(StudentMark).filter(StudentMark.subject_id == sub.id).count()
+                rem_count = db.query(StudentMark).filter(
+                    StudentMark.subject_id == sub.id,
+                    StudentMark.status == "REMEDIAL REQUIRED"
+                ).count()
+                pass_count = max(0, total_evaluated - rem_count)
+
+                subject_breakdown.append({
+                    "subject_code": sub.code,
+                    "subject_name": sub.name,
+                    "min_criteria": min_c,
+                    "total_students": total_evaluated,
+                    "remedial_count": rem_count,
+                    "eligible_count": pass_count,
+                    "remedial_percentage": round((rem_count / total_evaluated * 100) if total_evaluated > 0 else 0, 1)
+                })
+
+        recent_uploads_q = db.query(MarksheetUpload).order_by(
+            MarksheetUpload.upload_date.desc(), MarksheetUpload.id.desc()
+        ).limit(5).all()
         recent_uploads = [{
             "id": u.id,
             "filename": u.filename,
@@ -438,7 +685,7 @@ class MarksAnalyzerService:
             total_students=total_students,
             eligible_students=eligible_students,
             remedial_students=remedial_count,
-            total_subjects=len(subjects),
+            total_subjects=total_subjects,
             subject_breakdown=subject_breakdown,
             recent_uploads=recent_uploads
         )
