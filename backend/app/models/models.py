@@ -70,7 +70,7 @@ class EligibilityCriteria(Base):
     subject_id = Column(Integer, ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False)
     semester = Column(Integer, nullable=False, default=5)
     min_marks = Column(Float, nullable=False, default=20.0)
-    max_marks = Column(Float, nullable=False, default=50.0)
+    max_marks = Column(Float, nullable=False, default=100.0)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     __table_args__ = (UniqueConstraint('subject_id', 'semester', name='uix_subject_semester'),)
@@ -101,7 +101,7 @@ class StudentMark(Base):
     student_id = Column(Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False)
     subject_id = Column(Integer, ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False)
     marks_obtained = Column(Float, nullable=False)
-    max_marks = Column(Float, nullable=False, default=50.0)
+    max_marks = Column(Float, nullable=False, default=100.0)
     status = Column(String(50), nullable=False, default="PENDING") # ELIGIBLE or REMEDIAL REQUIRED
     evaluated_at = Column(DateTime, default=datetime.utcnow)
 

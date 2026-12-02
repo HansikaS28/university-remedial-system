@@ -247,6 +247,162 @@ def test_production_seed_does_not_create_demo_students(monkeypatch):
     finally:
         db.close()
 
+def test_configurable_max_marks_parser_and_bounds():
+    """Verify file parser supports optional Max Marks column (50, 80, 100) and validates bounds."""
+    import pandas as pd
+
+    df = pd.DataFrame([
+        {"USN": "1AB23CS010", "Student Name": "Kiran", "Subject": "Physics", "Marks": 24, "Max Marks": 50},
+        {"USN": "1AB23CS010", "Student Name": "Kiran", "Subject": "Chemistry", "Marks": 64, "Max Marks": 80},
+        {"USN": "1AB23CS010", "Student Name": "Kiran", "Subject": "Biology", "Marks": 29, "Max Marks": 100},
+        {"USN": "1AB23CS011", "Student Name": "Neha", "Subject": "Physics", "Marks": 60, "Max Marks": 50},  # Exceeds 50!
+    ])
+
+    preview = FileParserService._parse_dataframe(df, "mixed_exams.xlsx", "excel")
+    assert preview.detected_max_marks["Physics"] == 50.0
+    assert preview.detected_max_marks["Chemistry"] == 80.0
+    assert preview.detected_max_marks["Biology"] == 100.0
+    assert preview.records[0].max_marks == 50.0
+    assert preview.records[1].max_marks == 80.0
+    assert preview.records[2].max_marks == 100.0
+    assert preview.has_errors is True
+    assert any("exceed maximum marks (50.0)" in err for err in preview.records[3].validation_errors)
+
+def test_configurable_max_marks_evaluation_and_roster():
+    """
+    Verify marksheets with 50, 80, and 100 max marks retain their actual max_marks,
+    evaluate eligibility against configured thresholds, and propagate to reports and rosters.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+    from app.models.models import EligibilityCriteria, Student, StudentMark
+
+    test_engine = create_engine("sqlite:///:memory:")
+    TestSession = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+    db = TestSession()
+
+    try:
+        records = [
+            {"usn": "1AB23CS101", "name": "Student One", "subject": "Exam50", "marks": 19.0, "max_marks": 50.0, "semester": 5},
+            {"usn": "1AB23CS102", "name": "Student Two", "subject": "Exam50", "marks": 20.0, "max_marks": 50.0, "semester": 5},
+            {"usn": "1AB23CS101", "name": "Student One", "subject": "Exam80", "marks": 31.0, "max_marks": 80.0, "semester": 5},
+            {"usn": "1AB23CS102", "name": "Student Two", "subject": "Exam80", "marks": 65.0, "max_marks": 80.0, "semester": 5},
+            {"usn": "1AB23CS101", "name": "Student One", "subject": "Exam100", "marks": 24.0, "max_marks": 100.0, "semester": 5},
+            {"usn": "1AB23CS102", "name": "Student Two", "subject": "Exam100", "marks": 45.0, "max_marks": 100.0, "semester": 5},
+        ]
+        criteria_map = {"Exam50": 20.0, "Exam80": 32.0, "Exam100": 30.0}
+        max_marks_map = {"Exam50": 50.0, "Exam80": 80.0, "Exam100": 100.0}
+
+        res = MarksAnalyzerService.evaluate_and_save_marks(
+            db=db,
+            records=records,
+            criteria_map=criteria_map,
+            max_marks_map=max_marks_map
+        )
+        assert res["processed_students"] == 2
+        assert res["total_evaluations"] == 6
+
+        # Verify Student One report retains 50, 80, 100 and statuses
+        s1 = db.query(Student).filter(Student.usn == "1AB23CS101").first()
+        r1 = MarksAnalyzerService.get_student_report(db, s1.id)
+        by_sub = {m.subject_code: m for m in r1.marks}
+        assert by_sub["Exam50"].max_marks == 50.0
+        assert by_sub["Exam50"].status == "REMEDIAL REQUIRED"
+        assert by_sub["Exam80"].max_marks == 80.0
+        assert by_sub["Exam80"].status == "REMEDIAL REQUIRED"
+        assert by_sub["Exam100"].max_marks == 100.0
+        assert by_sub["Exam100"].status == "REMEDIAL REQUIRED"
+
+        # Verify Student Two is fully eligible with exact max_marks
+        s2 = db.query(Student).filter(Student.usn == "1AB23CS102").first()
+        r2 = MarksAnalyzerService.get_student_report(db, s2.id)
+        assert r2.is_fully_eligible is True
+        assert {m.subject_code: m.max_marks for m in r2.marks} == {"Exam50": 50.0, "Exam80": 80.0, "Exam100": 100.0}
+
+        # Verify Remedial Roster carries actual max_marks & deficit
+        rosters = {l.subject_code: l for l in MarksAnalyzerService.get_subject_remedial_lists(db, semester=5)}
+        assert rosters["Exam50"].students[0].max_marks == 50.0
+        assert rosters["Exam50"].students[0].deficit == 1.0
+        assert rosters["Exam80"].students[0].max_marks == 80.0
+        assert rosters["Exam80"].students[0].deficit == 1.0
+        assert rosters["Exam100"].students[0].max_marks == 100.0
+        assert rosters["Exam100"].students[0].deficit == 6.0
+    finally:
+        db.close()
+
+def test_configurable_max_marks_validation_rejects_invalid():
+    """Verify invalid passing thresholds and out-of-range marks are rejected cleanly."""
+    from pydantic import ValidationError
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+    from app.schemas.schemas import EligibilityCriteriaUpdate
+
+    # Schema rejects passing marks > max marks
+    with pytest.raises(ValidationError):
+        EligibilityCriteriaUpdate(subject_id=1, semester=5, min_marks=60.0, max_marks=50.0)
+
+    # Schema rejects max_marks <= 0
+    with pytest.raises(ValidationError):
+        EligibilityCriteriaUpdate(subject_id=1, semester=5, min_marks=0.0, max_marks=0.0)
+
+    test_engine = create_engine("sqlite:///:memory:")
+    TestSession = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+    db = TestSession()
+
+    try:
+        # Reject threshold exceeding max_marks
+        with pytest.raises(ValueError):
+            MarksAnalyzerService.evaluate_and_save_marks(
+                db=db,
+                records=[{"usn": "1AB23CS201", "name": "Test", "subject": "Sub80", "marks": 40.0}],
+                criteria_map={"Sub80": 90.0},
+                max_marks_map={"Sub80": 80.0}
+            )
+
+        # Reject student mark exceeding actual max_marks
+        with pytest.raises(ValueError):
+            MarksAnalyzerService.evaluate_and_save_marks(
+                db=db,
+                records=[{"usn": "1AB23CS201", "name": "Test", "subject": "Sub50", "marks": 55.0}],
+                criteria_map={"Sub50": 20.0},
+                max_marks_map={"Sub50": 50.0}
+            )
+    finally:
+        db.close()
+
+def test_unconfigured_max_marks_fallback_defaults_aligned():
+    """Verify unconfigured max_marks fallback defaults are aligned consistently to 100.0."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+    from app.models.models import EligibilityCriteria, StudentMark, Subject
+    from app.schemas.schemas import SubjectResponse, SubjectRemedialList
+
+    assert EligibilityCriteria.__table__.c.max_marks.default.arg == 100.0
+    assert StudentMark.__table__.c.max_marks.default.arg == 100.0
+    assert SubjectResponse(id=1, code="SUB1", name="Subject 1").max_marks == 100.0
+
+    test_engine = create_engine("sqlite:///:memory:")
+    TestSession = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+    db = TestSession()
+
+    try:
+        sub = Subject(code="NOCRT", name="No Criteria Subject", semester=5)
+        db.add(sub)
+        db.commit()
+
+        rosters = MarksAnalyzerService.get_subject_remedial_lists(db, semester=5)
+        assert len(rosters) == 1
+        assert isinstance(rosters[0], SubjectRemedialList)
+        assert rosters[0].max_marks == 100.0
+    finally:
+        db.close()
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])
 

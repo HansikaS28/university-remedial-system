@@ -30,6 +30,7 @@ class ExportService:
                         "Department": s.department,
                         "Semester": s.semester,
                         "Marks Obtained": s.marks_obtained,
+                        "Max Marks": s.max_marks,
                         "Passing Criteria": s.min_criteria,
                         "Deficit Marks": s.deficit,
                         "Status": "REMEDIAL REQUIRED"
@@ -133,7 +134,7 @@ class ExportService:
                     s.name,
                     s.department,
                     str(s.semester),
-                    f"{s.marks_obtained:.1f}",
+                    f"{s.marks_obtained:.1f} / {s.max_marks:.0f}",
                     f"{s.min_criteria:.1f}",
                     f"-{s.deficit:.1f}",
                     "REMEDIAL"

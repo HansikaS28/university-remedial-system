@@ -1,7 +1,7 @@
 import os
 import re
 import io
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Optional
 import pandas as pd
 from app.schemas.schemas import ExtractedRecord, MarksheetPreviewResponse
 
@@ -26,6 +26,48 @@ class FileParserService:
             raise ValueError(f"Unsupported file format '{ext}'. Allowed: .xlsx, .xls, .csv, .docx, .pdf")
 
     @staticmethod
+    def _parse_max_marks_cell(raw_max: Any, row_num: int, val_errors: List[str]) -> Optional[float]:
+        """Parse an optional Max Marks cell and record validation errors if invalid."""
+        if raw_max is None or pd.isna(raw_max) or str(raw_max).strip() == '' or str(raw_max).strip().lower() == 'nan':
+            return None
+        try:
+            max_val = float(raw_max)
+            if max_val <= 0:
+                val_errors.append(f"Row {row_num}: Maximum marks ({max_val}) must be greater than 0")
+                return None
+            return max_val
+        except ValueError:
+            val_errors.append(f"Row {row_num}: Invalid non-numeric maximum marks '{raw_max}'")
+            return None
+
+    @staticmethod
+    def _parse_marks_cell(
+        raw_mark: Any,
+        row_num: int,
+        subject_label: str,
+        max_marks_val: Optional[float],
+        val_errors: List[str],
+        missing_is_error: bool = True
+    ) -> float:
+        """Parse a marks cell and validate against 0..max_marks_val when max marks is specified."""
+        try:
+            if pd.isna(raw_mark) or str(raw_mark).strip() == '' or str(raw_mark).strip().lower() == 'nan':
+                if missing_is_error:
+                    val_errors.append(f"Row {row_num}: Missing marks for {subject_label}")
+                return 0.0
+            marks_val = float(raw_mark)
+            if marks_val < 0:
+                val_errors.append(f"Row {row_num}: Marks ({marks_val}) in {subject_label} cannot be negative")
+            elif max_marks_val is not None and marks_val > max_marks_val:
+                val_errors.append(
+                    f"Row {row_num}: Marks ({marks_val}) in {subject_label} exceed maximum marks ({max_marks_val})"
+                )
+            return marks_val
+        except ValueError:
+            val_errors.append(f"Row {row_num}: Invalid non-numeric marks '{raw_mark}' in {subject_label}")
+            return 0.0
+
+    @staticmethod
     def _parse_dataframe(df: pd.DataFrame, filename: str, file_type: str) -> MarksheetPreviewResponse:
         df = df.dropna(how='all')
         df.columns = [str(c).strip() for c in df.columns]
@@ -34,6 +76,7 @@ class FileParserService:
         name_col = None
         subject_col = None
         marks_col = None
+        max_marks_col = None
         dept_col = None
         sem_col = None
 
@@ -45,6 +88,8 @@ class FileParserService:
                 name_col = col
             elif norm in ['SUBJECT', 'COURSE', 'SUBJECTNAME', 'COURSENAME', 'PAPER', 'SUB', 'DISCIPLINE'] or (('SUBJECT' in norm or 'COURSE' in norm) and 'MARK' not in norm):
                 subject_col = col
+            elif norm in ['MAXMARKS', 'MAXMARK', 'MAXIMUMMARKS', 'MAXSCORE', 'OUTOF', 'TOTALMAXMARKS', 'EXAMMAXMARKS'] or (('MAX' in norm) and ('MARK' in norm or 'SCORE' in norm)):
+                max_marks_col = col
             elif norm in ['MARKS', 'MARK', 'SCORE', 'MARKSOBTAINED', 'TOTALMARKS', 'OBTAINEDMARKS', 'RESULT'] or ('MARK' in norm or 'SCORE' in norm):
                 marks_col = col
             elif ('DEPT' in norm or 'DEPARTMENT' in norm or 'BRANCH' in norm) and norm not in ['SUBJECT', 'COURSE']:
@@ -55,7 +100,7 @@ class FileParserService:
         # Fallback if USN/Name not detected by header name
         if not usn_col and len(df.columns) > 0:
             usn_col = df.columns[0]
-        if not name_col and len(df.columns) > 1 and df.columns[1] != subject_col and df.columns[1] != marks_col:
+        if not name_col and len(df.columns) > 1 and df.columns[1] not in {subject_col, marks_col, max_marks_col}:
             name_col = df.columns[1]
 
         records: List[ExtractedRecord] = []
@@ -64,8 +109,9 @@ class FileParserService:
         error_summary = []
         detected_subjects_set = set()
         detected_subjects_order = []
+        detected_max_marks: Dict[str, float] = {}
 
-        # Case A: Row-based Format (USN, Student Name, Subject, Marks)
+        # Case A: Row-based Format (USN, Student Name, Subject, Marks, [Max Marks])
         if subject_col and marks_col:
             for idx, row in df.iterrows():
                 usn_val = str(row[usn_col]).strip() if usn_col and pd.notna(row[usn_col]) else ""
@@ -96,19 +142,16 @@ class FileParserService:
                     detected_subjects_set.add(subject_val)
                     detected_subjects_order.append(subject_val)
 
+                row_max_marks = FileParserService._parse_max_marks_cell(
+                    row[max_marks_col] if max_marks_col else None, idx + 1, val_errors
+                )
+                if row_max_marks is not None and subject_val != "Unknown Subject":
+                    detected_max_marks.setdefault(subject_val, row_max_marks)
+
                 # Extract Marks as numeric float
-                raw_mark = row[marks_col]
-                try:
-                    if pd.isna(raw_mark) or str(raw_mark).strip() == '' or str(raw_mark).strip().lower() == 'nan':
-                        marks_val = 0.0
-                        val_errors.append(f"Row {idx+1}: Missing marks for {subject_val}")
-                    else:
-                        marks_val = float(raw_mark)
-                        if marks_val < 0 or marks_val > 100:
-                            val_errors.append(f"Row {idx+1}: Marks ({marks_val}) in {subject_val} outside range 0-100")
-                except ValueError:
-                    marks_val = 0.0
-                    val_errors.append(f"Row {idx+1}: Invalid non-numeric marks '{raw_mark}' in {subject_val}")
+                marks_val = FileParserService._parse_marks_cell(
+                    row[marks_col], idx + 1, subject_val, row_max_marks, val_errors, missing_is_error=True
+                )
 
                 # DUPLICATE VALIDATION:
                 # Repeated USNs across DIFFERENT subjects are VALID.
@@ -127,24 +170,22 @@ class FileParserService:
                     has_errors = True
                     error_summary.extend(val_errors)
 
-                # Default criteria threshold comparison (40 marks)
-                status = "ELIGIBLE" if marks_val >= 40.0 else "REMEDIAL REQUIRED"
-
                 records.append(ExtractedRecord(
                     usn=usn_upper if usn_upper else f"UNKNOWN_{idx+1}",
                     name=name_val if name_val else f"Student {idx+1}",
                     subject=subject_val,
                     marks=marks_val,
+                    max_marks=row_max_marks,
                     department=dept_val,
                     semester=sem_val,
                     is_duplicate=is_dup,
                     validation_errors=val_errors,
-                    status=status
+                    status=None
                 ))
 
         # Case B: Wide Format (USN, Student Name, DBMS, CN, ADA, AI...)
         else:
-            metadata_cols = {usn_col, name_col, dept_col, sem_col}
+            metadata_cols = {usn_col, name_col, dept_col, sem_col, max_marks_col}
             subject_cols = [c for c in df.columns if c not in metadata_cols and not c.lower().startswith('unnamed')]
             detected_subjects_order = [str(c).strip() for c in subject_cols]
 
@@ -159,27 +200,27 @@ class FileParserService:
                     sem_val = 5
 
                 usn_upper = usn_val.upper()
+                row_max_errors: List[str] = []
+                row_max_marks = FileParserService._parse_max_marks_cell(
+                    row[max_marks_col] if max_marks_col else None, idx + 1, row_max_errors
+                )
 
                 for sub_col in subject_cols:
                     sub_name = str(sub_col).strip()
                     raw_mark = row[sub_col]
-                    val_errors = []
+                    val_errors = list(row_max_errors)
 
                     if not usn_val or usn_val.lower() == 'nan':
                         val_errors.append(f"Row {idx+1}: Missing USN")
                     if not name_val or name_val.lower() == 'nan':
                         val_errors.append(f"Row {idx+1}: Missing student name")
 
-                    try:
-                        if pd.isna(raw_mark) or str(raw_mark).strip() == '':
-                            marks_val = 0.0
-                        else:
-                            marks_val = float(raw_mark)
-                            if marks_val < 0 or marks_val > 100:
-                                val_errors.append(f"Marks ({marks_val}) in {sub_name} outside 0-100")
-                    except ValueError:
-                        marks_val = 0.0
-                        val_errors.append(f"Invalid non-numeric marks '{raw_mark}' in {sub_name}")
+                    if row_max_marks is not None:
+                        detected_max_marks.setdefault(sub_name, row_max_marks)
+
+                    marks_val = FileParserService._parse_marks_cell(
+                        raw_mark, idx + 1, sub_name, row_max_marks, val_errors, missing_is_error=False
+                    )
 
                     pair_key = (usn_upper, sub_name.upper())
                     is_dup = pair_key in seen_student_subject_pairs
@@ -192,25 +233,30 @@ class FileParserService:
                         has_errors = True
                         error_summary.extend(val_errors)
 
-                    status = "ELIGIBLE" if marks_val >= 40.0 else "REMEDIAL REQUIRED"
-
                     records.append(ExtractedRecord(
                         usn=usn_upper if usn_upper else f"UNKNOWN_{idx+1}",
                         name=name_val if name_val else f"Student {idx+1}",
                         subject=sub_name,
                         marks=marks_val,
+                        max_marks=row_max_marks,
                         department=dept_val,
                         semester=sem_val,
                         is_duplicate=is_dup,
                         validation_errors=val_errors,
-                        status=status
+                        status=None
                     ))
 
         unique_students = len(set(r.usn for r in records if r.usn and not r.usn.startswith("UNKNOWN")))
         if unique_students == 0 and len(records) > 0:
             unique_students = len(records)
 
-        default_criteria = {sub: 40.0 for sub in detected_subjects_order}
+        default_criteria = {
+            sub: (round(detected_max_marks[sub] * 0.4, 2) if sub in detected_max_marks else 40.0)
+            for sub in detected_subjects_order
+        }
+        for rec in records:
+            threshold = default_criteria.get(rec.subject, 40.0)
+            rec.status = "ELIGIBLE" if rec.marks >= threshold else "REMEDIAL REQUIRED"
 
         return MarksheetPreviewResponse(
             filename=filename,
@@ -221,7 +267,8 @@ class FileParserService:
             records=records,
             has_errors=has_errors,
             error_summary=list(set(error_summary))[:10],
-            default_criteria=default_criteria
+            default_criteria=default_criteria,
+            detected_max_marks=detected_max_marks
         )
 
     @staticmethod
@@ -316,7 +363,7 @@ class FileParserService:
                         semester=5,
                         is_duplicate=False,
                         validation_errors=[],
-                        status="ELIGIBLE" if mark_v >= 20.0 else "REMEDIAL REQUIRED"
+                        status="ELIGIBLE" if mark_v >= 40.0 else "REMEDIAL REQUIRED"
                     ))
 
         if not records:

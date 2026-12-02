@@ -80,7 +80,7 @@ export const StudentMarks: React.FC = () => {
             <tbody className="divide-y divide-slate-100">
               {marks.map((m) => {
                 const isRem = m.status === 'REMEDIAL REQUIRED';
-                const percentage = (m.marks_obtained / m.max_marks) * 100;
+                const percentage = m.max_marks > 0 ? (m.marks_obtained / m.max_marks) * 100 : 0;
                 return (
                   <tr key={m.subject_code} className={`transition ${isRem ? 'bg-red-50/20' : 'hover:bg-slate-50/70'}`}>
                     <td className="px-6 py-4">

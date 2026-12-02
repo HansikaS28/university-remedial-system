@@ -8,8 +8,8 @@ interface CriteriaItem {
   subject_code: string;
   subject_name: string;
   semester: number;
-  min_marks: number;
-  max_marks: number;
+  min_marks: number | '';
+  max_marks: number | '';
 }
 
 export const CriteriaConfig: React.FC = () => {
@@ -36,21 +36,43 @@ export const CriteriaConfig: React.FC = () => {
   }, [semester]);
 
   const handleChange = (index: number, field: 'min_marks' | 'max_marks', value: string) => {
-    const num = parseFloat(value) || 0;
     const updated = [...criteria];
-    updated[index] = { ...updated[index], [field]: num };
-    setCriteria(updated);
+    if (value === '') {
+      updated[index] = { ...updated[index], [field]: '' };
+      setCriteria(updated);
+      return;
+    }
+    const num = parseFloat(value);
+    if (!Number.isNaN(num)) {
+      updated[index] = { ...updated[index], [field]: num };
+      setCriteria(updated);
+    }
   };
 
   const handleSave = async () => {
-    setSaving(true);
     setMsg(null);
+    for (const c of criteria) {
+      if (c.max_marks === '' || Number(c.max_marks) <= 0) {
+        setMsg({ type: 'error', text: `Maximum marks for ${c.subject_code} must be greater than 0.` });
+        return;
+      }
+      const maxNum = Number(c.max_marks);
+      if (c.min_marks === '' || Number(c.min_marks) < 0 || Number(c.min_marks) > maxNum) {
+        setMsg({
+          type: 'error',
+          text: `Passing marks for ${c.subject_code} must be between 0 and ${maxNum}.`,
+        });
+        return;
+      }
+    }
+
+    setSaving(true);
     try {
       const payload = criteria.map((c) => ({
         subject_id: c.subject_id,
         semester: c.semester,
-        min_marks: c.min_marks,
-        max_marks: c.max_marks,
+        min_marks: Number(c.min_marks),
+        max_marks: Number(c.max_marks),
       }));
 
       await api.put('/teacher/criteria', payload);
@@ -140,7 +162,7 @@ export const CriteriaConfig: React.FC = () => {
                   <input
                     type="number"
                     min="0"
-                    max="100"
+                    max={typeof item.max_marks === 'number' && item.max_marks > 0 ? item.max_marks : undefined}
                     value={item.min_marks}
                     onChange={(e) => handleChange(idx, 'min_marks', e.target.value)}
                     className="w-full px-3 py-2 text-sm font-bold font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
@@ -157,7 +179,6 @@ export const CriteriaConfig: React.FC = () => {
                   <input
                     type="number"
                     min="1"
-                    max="100"
                     value={item.max_marks}
                     onChange={(e) => handleChange(idx, 'max_marks', e.target.value)}
                     className="w-full px-3 py-2 text-sm font-bold font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
@@ -170,7 +191,9 @@ export const CriteriaConfig: React.FC = () => {
             <div className="bg-slate-50 px-3 py-2 rounded-lg text-[11px] text-slate-500 flex justify-between">
               <span>Required Passing Rate:</span>
               <span className="font-bold text-slate-700">
-                {item.max_marks > 0 ? ((item.min_marks / item.max_marks) * 100).toFixed(0) : 0}%
+                {typeof item.max_marks === 'number' && item.max_marks > 0 && typeof item.min_marks === 'number'
+                  ? ((item.min_marks / item.max_marks) * 100).toFixed(0)
+                  : 0}%
               </span>
             </div>
           </div>

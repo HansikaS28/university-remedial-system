@@ -219,7 +219,7 @@ export const TeacherDashboard: React.FC = () => {
               <p className="text-xs text-slate-500">Comparison of Eligible vs Remedial students per course</p>
             </div>
             <span className="text-xs font-medium bg-slate-100 text-slate-600 px-2.5 py-1 rounded-full">
-              Criteria: Min 20 Marks
+              Criteria: Subject-Specific Thresholds
             </span>
           </div>
 
@@ -312,10 +312,17 @@ export const TeacherDashboard: React.FC = () => {
               className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-brand-500 text-slate-700"
             >
               <option value="">All Subjects</option>
-              <option value="DBMS">DBMS</option>
-              <option value="CN">CN</option>
-              <option value="ADA">ADA</option>
-              <option value="AI">AI</option>
+              {(stats?.subject_breakdown && stats.subject_breakdown.length > 0
+                ? stats.subject_breakdown.map((sub) => (
+                    <option key={sub.subject_code} value={sub.subject_code}>
+                      {sub.subject_code}
+                    </option>
+                  ))
+                : ['DBMS', 'CN', 'ADA', 'AI'].map((code) => (
+                    <option key={code} value={code}>
+                      {code}
+                    </option>
+                  )))}
             </select>
 
             {/* Status Filter */}

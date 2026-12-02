@@ -1,4 +1,4 @@
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Optional
 from sqlalchemy.orm import Session
 from app.models.models import User, Student, Teacher, Subject, StudentMark, EligibilityCriteria, RemedialClass, MarksheetUpload
 from app.core.security import get_password_hash
@@ -12,8 +12,37 @@ from app.schemas.schemas import (
 
 class MarksAnalyzerService:
     @staticmethod
-    def calculate_status(marks_obtained: float, min_criteria: float) -> str:
-        if marks_obtained >= min_criteria:
+    def get_effective_min_criteria(
+        min_criteria: float,
+        student_max_marks: Optional[float] = None,
+        criteria_max_marks: Optional[float] = None
+    ) -> float:
+        """
+        Return the passing threshold aligned to the student's actual exam max marks.
+        When student_max_marks matches criteria_max_marks (or scale info is omitted),
+        returns min_criteria unchanged; if scales differ, scales proportionally.
+        """
+        if (
+            student_max_marks is not None
+            and criteria_max_marks is not None
+            and student_max_marks > 0
+            and criteria_max_marks > 0
+            and student_max_marks != criteria_max_marks
+        ):
+            return round((min_criteria / criteria_max_marks) * student_max_marks, 2)
+        return min_criteria
+
+    @staticmethod
+    def calculate_status(
+        marks_obtained: float,
+        min_criteria: float,
+        student_max_marks: Optional[float] = None,
+        criteria_max_marks: Optional[float] = None
+    ) -> str:
+        effective_min = MarksAnalyzerService.get_effective_min_criteria(
+            min_criteria, student_max_marks, criteria_max_marks
+        )
+        if marks_obtained >= effective_min:
             return "ELIGIBLE"
         else:
             return "REMEDIAL REQUIRED"
@@ -23,17 +52,22 @@ class MarksAnalyzerService:
         db: Session,
         records: List[Dict[str, Any]],
         criteria_map: Dict[str, float],
-        marksheet_id: int = None
+        marksheet_id: Optional[int] = None,
+        max_marks_map: Optional[Dict[str, float]] = None,
+        default_max_marks: Optional[float] = None
     ) -> Dict[str, Any]:
         """
         Processes extracted student marks records.
         Groups by unique student USN.
         Supports both row-level format (subject + marks) and dict-level format (marks: {sub: mark}).
-        Evaluates status: marks >= min_criteria ? ELIGIBLE : REMEDIAL REQUIRED.
+        Retains actual maximum marks per exam/subject and validates marks and thresholds.
+        Evaluates status: marks >= effective_min_criteria ? ELIGIBLE : REMEDIAL REQUIRED.
         """
+        max_marks_map = max_marks_map or {}
         # Group records by unique USN
         student_data_map: Dict[str, Dict[str, Any]] = {}
         all_subjects_set = set()
+        record_max_by_subject: Dict[str, float] = {}
 
         for r in records:
             usn = r.get("usn", "").strip().upper()
@@ -46,6 +80,14 @@ class MarksAnalyzerService:
                 sem = int(r.get("semester", 5))
             except Exception:
                 sem = 5
+
+            raw_rec_max = r.get("max_marks")
+            rec_max_val: Optional[float] = None
+            if raw_rec_max is not None:
+                try:
+                    rec_max_val = float(raw_rec_max)
+                except (ValueError, TypeError):
+                    rec_max_val = None
 
             if usn not in student_data_map:
                 student_data_map[usn] = {
@@ -65,7 +107,9 @@ class MarksAnalyzerService:
                 except (ValueError, TypeError):
                     mark_val = 0.0
                 all_subjects_set.add(sub_name)
-                student_data_map[usn]["marks_entries"].append((sub_name, mark_val))
+                if rec_max_val is not None and rec_max_val > 0 and sub_name not in record_max_by_subject:
+                    record_max_by_subject[sub_name] = rec_max_val
+                student_data_map[usn]["marks_entries"].append((sub_name, mark_val, rec_max_val))
 
             # 2. Dict-based (marks: {sub: mark})
             elif isinstance(r.get("marks"), dict):
@@ -76,10 +120,15 @@ class MarksAnalyzerService:
                     except (ValueError, TypeError):
                         mark_val = 0.0
                     all_subjects_set.add(sub_name)
-                    student_data_map[usn]["marks_entries"].append((sub_name, mark_val))
+                    if rec_max_val is not None and rec_max_val > 0 and sub_name not in record_max_by_subject:
+                        record_max_by_subject[sub_name] = rec_max_val
+                    student_data_map[usn]["marks_entries"].append((sub_name, mark_val, rec_max_val))
 
         # Ensure all detected subjects exist in database and update criteria
         subject_cache: Dict[str, Subject] = {}
+        subject_max_cache: Dict[str, float] = {}
+        subject_min_cache: Dict[str, float] = {}
+
         for sub_name in all_subjects_set:
             sub = db.query(Subject).filter(
                 (Subject.code == sub_name) | (Subject.name == sub_name)
@@ -96,25 +145,50 @@ class MarksAnalyzerService:
                 db.flush()
             subject_cache[sub_name] = sub
 
-            # Criteria: default 40.0 if not provided
-            min_c = criteria_map.get(sub_name, 40.0)
             crit = db.query(EligibilityCriteria).filter(
                 EligibilityCriteria.subject_id == sub.id,
                 EligibilityCriteria.semester == sub.semester
             ).first()
+
+            # Resolve maximum marks for this subject cleanly without hardcoding 50 or 100
+            if sub_name in max_marks_map and max_marks_map[sub_name] is not None:
+                max_c = float(max_marks_map[sub_name])
+            elif sub_name in record_max_by_subject:
+                max_c = float(record_max_by_subject[sub_name])
+            elif default_max_marks is not None and default_max_marks > 0:
+                max_c = float(default_max_marks)
+            elif crit and crit.max_marks and crit.max_marks > 0:
+                max_c = float(crit.max_marks)
+            else:
+                max_c = 100.0
+
+            if max_c <= 0:
+                raise ValueError(f"Maximum marks for subject '{sub_name}' must be greater than 0.")
+
+            min_c = float(criteria_map[sub_name]) if sub_name in criteria_map else (
+                float(crit.min_marks) if crit else round(max_c * 0.4, 2)
+            )
+
+            if min_c < 0 or min_c > max_c:
+                raise ValueError(
+                    f"Passing threshold ({min_c}) for subject '{sub_name}' must be between 0 and {max_c}."
+                )
 
             if not crit:
                 crit = EligibilityCriteria(
                     subject_id=sub.id,
                     semester=sub.semester,
                     min_marks=min_c,
-                    max_marks=100.0
+                    max_marks=max_c
                 )
                 db.add(crit)
             else:
                 crit.min_marks = min_c
-                crit.max_marks = 100.0
+                crit.max_marks = max_c
             db.flush()
+
+            subject_max_cache[sub_name] = max_c
+            subject_min_cache[sub_name] = min_c
 
         processed_students = 0
         total_evaluations = 0
@@ -158,13 +232,26 @@ class MarksAnalyzerService:
             processed_students += 1
 
             # Save / update marks for this student
-            for sub_name, mark_val in s_info["marks_entries"]:
+            for sub_name, mark_val, entry_max_marks in s_info["marks_entries"]:
                 sub = subject_cache.get(sub_name)
                 if not sub:
                     continue
 
-                min_req = criteria_map.get(sub_name, 40.0)
-                status = MarksAnalyzerService.calculate_status(mark_val, min_req)
+                crit_max = subject_max_cache[sub_name]
+                if sub_name in max_marks_map and max_marks_map[sub_name] is not None:
+                    actual_max = float(max_marks_map[sub_name])
+                elif entry_max_marks is not None and entry_max_marks > 0:
+                    actual_max = float(entry_max_marks)
+                else:
+                    actual_max = crit_max
+
+                if mark_val < 0 or mark_val > actual_max:
+                    raise ValueError(
+                        f"Marks ({mark_val}) for USN '{usn}' in '{sub_name}' must be between 0 and {actual_max}."
+                    )
+
+                min_req = subject_min_cache[sub_name]
+                status = MarksAnalyzerService.calculate_status(mark_val, min_req, actual_max, crit_max)
 
                 mark_rec = db.query(StudentMark).filter(
                     StudentMark.student_id == student.id,
@@ -177,22 +264,22 @@ class MarksAnalyzerService:
                         student_id=student.id,
                         subject_id=sub.id,
                         marks_obtained=mark_val,
-                        max_marks=100.0,
+                        max_marks=actual_max,
                         status=status
                     )
                     db.add(mark_rec)
                 else:
                     mark_rec.marksheet_id = marksheet_id
                     mark_rec.marks_obtained = mark_val
-                    mark_rec.max_marks = 100.0
+                    mark_rec.max_marks = actual_max
                     mark_rec.status = status
 
                 total_evaluations += 1
 
         db.commit()
         return {
-            "processed_students": processed_students, # 5 unique students
-            "total_evaluations": total_evaluations      # 15 subject records
+            "processed_students": processed_students,
+            "total_evaluations": total_evaluations
         }
 
     @staticmethod
@@ -206,6 +293,7 @@ class MarksAnalyzerService:
                 EligibilityCriteria.semester == semester
             ).first()
             min_marks = crit.min_marks if crit else 40.0
+            crit_max = crit.max_marks if crit and crit.max_marks > 0 else 100.0
 
             remedial_marks = db.query(StudentMark).join(Student).filter(
                 StudentMark.subject_id == sub.id,
@@ -215,7 +303,9 @@ class MarksAnalyzerService:
             student_entries = []
             for m in remedial_marks:
                 student = m.student
-                deficit = round(max(0.0, min_marks - m.marks_obtained), 2)
+                actual_max = m.max_marks if m.max_marks and m.max_marks > 0 else crit_max
+                effective_min = MarksAnalyzerService.get_effective_min_criteria(min_marks, actual_max, crit_max)
+                deficit = round(max(0.0, effective_min - m.marks_obtained), 2)
                 student_entries.append(SubjectRemedialStudent(
                     student_id=student.id,
                     usn=student.usn,
@@ -223,8 +313,8 @@ class MarksAnalyzerService:
                     department=student.department,
                     semester=student.semester,
                     marks_obtained=m.marks_obtained,
-                    max_marks=m.max_marks,
-                    min_criteria=min_marks,
+                    max_marks=actual_max,
+                    min_criteria=effective_min,
                     deficit=deficit
                 ))
 
@@ -232,6 +322,7 @@ class MarksAnalyzerService:
                 subject_code=sub.code,
                 subject_name=sub.name,
                 min_criteria=min_marks,
+                max_marks=crit_max,
                 total_remedial_students=len(student_entries),
                 students=student_entries
             ))
@@ -258,7 +349,11 @@ class MarksAnalyzerService:
                 EligibilityCriteria.semester == student.semester
             ).first()
             min_c = crit.min_marks if crit else 40.0
-            status = MarksAnalyzerService.calculate_status(m.marks_obtained, min_c)
+            crit_max = crit.max_marks if crit and crit.max_marks > 0 else None
+            actual_max = m.max_marks if m.max_marks and m.max_marks > 0 else (crit_max or 100.0)
+            effective_min = MarksAnalyzerService.get_effective_min_criteria(min_c, actual_max, crit_max)
+
+            status = MarksAnalyzerService.calculate_status(m.marks_obtained, effective_min)
             if m.status != status:
                 m.status = status
 
@@ -271,8 +366,8 @@ class MarksAnalyzerService:
                 subject_code=m.subject.code,
                 subject_name=m.subject.name,
                 marks_obtained=m.marks_obtained,
-                max_marks=m.max_marks,
-                min_criteria=min_c,
+                max_marks=actual_max,
+                min_criteria=effective_min,
                 status=status
             ))
 

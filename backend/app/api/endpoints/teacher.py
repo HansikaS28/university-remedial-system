@@ -89,12 +89,18 @@ def confirm_marksheet(
     records_dict = [r.model_dump() for r in req.records]
 
     # Evaluate and store marks
-    result = MarksAnalyzerService.evaluate_and_save_marks(
-        db=db,
-        records=records_dict,
-        criteria_map=req.criteria,
-        marksheet_id=upload_record.id
-    )
+    try:
+        result = MarksAnalyzerService.evaluate_and_save_marks(
+            db=db,
+            records=records_dict,
+            criteria_map=req.criteria,
+            marksheet_id=upload_record.id,
+            max_marks_map=req.max_marks_map,
+            default_max_marks=req.default_max_marks
+        )
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
 
     return {
         "message": "Marksheet processed and students segregated successfully",
@@ -122,16 +128,18 @@ def list_students(
 
     # Load active criteria map for the semester to guarantee single source of truth
     criteria_list = db.query(EligibilityCriteria).filter(EligibilityCriteria.semester == semester).all()
-    criteria_map = {c.subject_id: c.min_marks for c in criteria_list}
+    criteria_map = {c.subject_id: (c.min_marks, c.max_marks) for c in criteria_list}
 
     results = []
 
     for s in students:
         marks_list = []
         for m in s.marks:
-            min_c = criteria_map.get(m.subject_id, 40.0)
+            min_c, crit_max = criteria_map.get(m.subject_id, (40.0, None))
+            actual_max = m.max_marks if m.max_marks and m.max_marks > 0 else (crit_max or 100.0)
+            effective_min = MarksAnalyzerService.get_effective_min_criteria(min_c, actual_max, crit_max)
             # Use canonical MarksAnalyzerService eligibility function
-            eval_status = MarksAnalyzerService.calculate_status(m.marks_obtained, min_c)
+            eval_status = MarksAnalyzerService.calculate_status(m.marks_obtained, effective_min)
             if m.status != eval_status:
                 m.status = eval_status
 
@@ -139,8 +147,8 @@ def list_students(
                 "subject_code": m.subject.code,
                 "subject_name": m.subject.name,
                 "marks_obtained": m.marks_obtained,
-                "max_marks": m.max_marks,
-                "min_criteria": min_c,
+                "max_marks": actual_max,
+                "min_criteria": effective_min,
                 "status": eval_status
             })
 
@@ -200,7 +208,7 @@ def get_criteria(
             EligibilityCriteria.semester == semester
         ).first()
         min_m = crit.min_marks if crit else 20.0
-        max_m = crit.max_marks if crit else 50.0
+        max_m = crit.max_marks if crit else 100.0
         crit_id = crit.id if crit else 0
 
         responses.append(EligibilityCriteriaResponse(
@@ -221,6 +229,14 @@ def update_criteria(
     db: Session = Depends(get_db)
 ):
     for u in criteria_updates:
+        if u.max_marks <= 0:
+            raise HTTPException(status_code=400, detail="Maximum marks must be greater than 0.")
+        if u.min_marks < 0 or u.min_marks > u.max_marks:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Minimum passing marks ({u.min_marks}) cannot exceed maximum marks ({u.max_marks})."
+            )
+
         crit = db.query(EligibilityCriteria).filter(
             EligibilityCriteria.subject_id == u.subject_id,
             EligibilityCriteria.semester == u.semester
@@ -238,10 +254,12 @@ def update_criteria(
             crit.min_marks = u.min_marks
             crit.max_marks = u.max_marks
 
-        # Re-evaluate all existing student marks for this subject
+        # Re-evaluate all existing student marks for this subject using actual max marks
         marks = db.query(StudentMark).filter(StudentMark.subject_id == u.subject_id).all()
         for m in marks:
-            m.status = MarksAnalyzerService.calculate_status(m.marks_obtained, u.min_marks)
+            m.status = MarksAnalyzerService.calculate_status(
+                m.marks_obtained, u.min_marks, m.max_marks, u.max_marks
+            )
 
     db.commit()
     return {"message": "Criteria updated and marks re-evaluated successfully"}
@@ -266,7 +284,7 @@ def get_subjects(
             department=s.department,
             semester=s.semester,
             min_marks=crit.min_marks if crit else 20.0,
-            max_marks=crit.max_marks if crit else 50.0
+            max_marks=crit.max_marks if crit else 100.0
         ))
     return res
 

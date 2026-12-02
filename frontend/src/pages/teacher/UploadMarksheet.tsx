@@ -20,6 +20,7 @@ interface ExtractedRecord {
   name: string;
   subject: string;
   marks: number;
+  max_marks?: number | null;
   department?: string;
   semester?: number;
   is_duplicate: boolean;
@@ -37,13 +38,16 @@ interface PreviewData {
   has_errors: boolean;
   error_summary: string[];
   default_criteria?: Record<string, number>;
+  detected_max_marks?: Record<string, number>;
 }
 
 export const UploadMarksheet: React.FC = () => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [preview, setPreview] = useState<PreviewData | null>(null);
-  const [criteria, setCriteria] = useState<Record<string, number>>({});
+  const [criteria, setCriteria] = useState<Record<string, number | ''>>({});
+  const [maxMarksMap, setMaxMarksMap] = useState<Record<string, number | ''>>({});
+  const [examMaxMarks, setExamMaxMarks] = useState<number | ''>(100);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -78,11 +82,20 @@ export const UploadMarksheet: React.FC = () => {
       const data: PreviewData = res.data;
       setPreview(data);
 
-      // Default criteria: 40 marks for each detected subject
-      const initialCriteria: Record<string, number> = {};
+      // Initialize per-subject max marks from file if present, otherwise use current examMaxMarks
+      const baseExamMax = typeof examMaxMarks === 'number' && examMaxMarks > 0 ? examMaxMarks : 100;
+      const initialMaxMarks: Record<string, number | ''> = {};
+      const initialCriteria: Record<string, number | ''> = {};
       data.detected_subjects.forEach((sub) => {
-        initialCriteria[sub] = data.default_criteria?.[sub] ?? 40.0;
+        const subMax = data.detected_max_marks?.[sub] ?? baseExamMax;
+        initialMaxMarks[sub] = subMax;
+        initialCriteria[sub] = data.default_criteria?.[sub] ?? Math.round(subMax * 0.4 * 100) / 100;
       });
+      const detectedVals = Object.values(initialMaxMarks);
+      if (detectedVals.length > 0 && detectedVals.every((v) => v === detectedVals[0])) {
+        setExamMaxMarks(detectedVals[0]);
+      }
+      setMaxMarksMap(initialMaxMarks);
       setCriteria(initialCriteria);
     } catch (err: any) {
       setError(err.response?.data?.detail || 'Failed to parse marksheet. Verify file structure.');
@@ -122,24 +135,95 @@ export const UploadMarksheet: React.FC = () => {
   };
 
   const handleCriteriaChange = (subject: string, val: string) => {
-    const num = parseFloat(val) || 0;
-    setCriteria((prev) => ({
-      ...prev,
-      [subject]: num,
-    }));
+    if (val === '') {
+      setCriteria((prev) => ({ ...prev, [subject]: '' }));
+      return;
+    }
+    const num = parseFloat(val);
+    if (!Number.isNaN(num)) {
+      setCriteria((prev) => ({ ...prev, [subject]: num }));
+    }
+  };
+
+  const handleSubjectMaxMarksChange = (subject: string, val: string) => {
+    if (val === '') {
+      setMaxMarksMap((prev) => ({ ...prev, [subject]: '' }));
+      return;
+    }
+    const num = parseFloat(val);
+    if (!Number.isNaN(num)) {
+      setMaxMarksMap((prev) => ({ ...prev, [subject]: num }));
+      if (preview && num > 0) {
+        setPreview({
+          ...preview,
+          records: preview.records.map((r) =>
+            r.subject === subject ? { ...r, max_marks: num } : r
+          ),
+        });
+      }
+    }
+  };
+
+  const handleApplyExamMaxMarks = (newMax: number) => {
+    if (!preview || newMax <= 0) return;
+    setExamMaxMarks(newMax);
+    const updatedMaxMap: Record<string, number | ''> = {};
+    preview.detected_subjects.forEach((sub) => {
+      updatedMaxMap[sub] = newMax;
+    });
+    setMaxMarksMap(updatedMaxMap);
+    setPreview({
+      ...preview,
+      records: preview.records.map((r) => ({ ...r, max_marks: newMax })),
+    });
   };
 
   const handleConfirmAndSave = async () => {
     if (!preview) return;
-    setSaving(true);
     setError(null);
+
+    const numericCriteria: Record<string, number> = {};
+    const numericMaxMarksMap: Record<string, number> = {};
+
+    // Validate max marks and passing thresholds before saving
+    for (const sub of preview.detected_subjects) {
+      const rawSubMax = maxMarksMap[sub];
+      const rawSubMin = criteria[sub];
+      if (rawSubMax === '' || rawSubMax === undefined || Number(rawSubMax) <= 0) {
+        setError(`Please enter a valid maximum marks (> 0) for "${sub}".`);
+        return;
+      }
+      const subMax = Number(rawSubMax);
+      if (rawSubMin === '' || rawSubMin === undefined || Number(rawSubMin) < 0 || Number(rawSubMin) > subMax) {
+        setError(`Passing marks for "${sub}" must be between 0 and ${subMax}.`);
+        return;
+      }
+      numericMaxMarksMap[sub] = subMax;
+      numericCriteria[sub] = Number(rawSubMin);
+    }
+
+    for (let i = 0; i < preview.records.length; i++) {
+      const rec = preview.records[i];
+      const recMax = rec.max_marks ?? numericMaxMarksMap[rec.subject] ?? (typeof examMaxMarks === 'number' && examMaxMarks > 0 ? examMaxMarks : 100);
+      if (rec.marks < 0 || rec.marks > recMax) {
+        setError(`Row ${i + 1} (${rec.usn} - ${rec.subject}): Marks (${rec.marks}) must be between 0 and ${recMax}.`);
+        return;
+      }
+    }
+
+    setSaving(true);
 
     try {
       const res = await api.post('/teacher/confirm-marksheet', {
         filename: preview.filename,
         file_type: preview.file_type,
-        records: preview.records,
-        criteria: criteria,
+        records: preview.records.map((r) => ({
+          ...r,
+          max_marks: r.max_marks ?? numericMaxMarksMap[r.subject],
+        })),
+        criteria: numericCriteria,
+        max_marks_map: numericMaxMarksMap,
+        default_max_marks: typeof examMaxMarks === 'number' && examMaxMarks > 0 ? examMaxMarks : undefined,
       });
 
       setSuccessMsg(
@@ -280,34 +364,112 @@ export const UploadMarksheet: React.FC = () => {
             </div>
           </div>
 
-          {/* Step 1: Configure Eligibility Criteria */}
+          {/* Step 1: Configure Maximum Marks & Eligibility Criteria */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-            <div className="flex items-center space-x-2.5 mb-2">
-              <Sliders className="w-5 h-5 text-brand-600" />
-              <h2 className="text-base font-bold text-slate-900">Configure Minimum Marks Criteria (Pass Threshold)</h2>
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-4">
+              <div>
+                <div className="flex items-center space-x-2.5 mb-1">
+                  <Sliders className="w-5 h-5 text-brand-600" />
+                  <h2 className="text-base font-bold text-slate-900">Configure Exam Maximum Marks & Pass Thresholds</h2>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Set the exam maximum marks (e.g., 50, 80, 100, or custom) and minimum passing threshold for each subject.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
+                <span className="text-xs font-semibold text-slate-600">Exam Max Marks:</span>
+                {[50, 80, 100].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => handleApplyExamMaxMarks(preset)}
+                    className={`px-2.5 py-1 text-xs font-bold rounded-lg transition border ${
+                      examMaxMarks === preset
+                        ? 'bg-brand-600 text-white border-brand-600 shadow-sm'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min="1"
+                  aria-label="Custom exam maximum marks"
+                  value={examMaxMarks}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === '') {
+                      setExamMaxMarks('');
+                      return;
+                    }
+                    const val = parseFloat(raw);
+                    if (!Number.isNaN(val)) {
+                      setExamMaxMarks(val);
+                      if (val > 0) {
+                        handleApplyExamMaxMarks(val);
+                      }
+                    }
+                  }}
+                  className="w-20 px-2 py-1 text-xs font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+              </div>
             </div>
-            <p className="text-xs text-slate-500 mb-5">
-              Specify the minimum required passing marks for each subject. Scores below this threshold will automatically be segregated into Remedial Classes.
-            </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              {preview.detected_subjects.map((sub) => (
-                <div key={sub} className="bg-slate-50 p-4 rounded-xl border border-slate-200">
-                  <label className="block text-xs font-bold text-slate-800 uppercase mb-1">{sub}</label>
-                  <div className="flex items-center space-x-2">
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      value={criteria[sub] ?? 40}
-                      onChange={(e) => handleCriteriaChange(sub, e.target.value)}
-                      className="w-full px-3 py-1.5 text-xs font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
-                    />
-                    <span className="text-xs font-medium text-slate-500">/ 100</span>
+              {preview.detected_subjects.map((sub) => {
+                const rawSubMax = maxMarksMap[sub];
+                const rawSubMin = criteria[sub];
+                const isEmptyInput = rawSubMax === '' || rawSubMin === '' || rawSubMax === undefined || rawSubMin === undefined;
+                const subMax = typeof rawSubMax === 'number' ? rawSubMax : 0;
+                const subMin = typeof rawSubMin === 'number' ? rawSubMin : 0;
+                const isThresholdInvalid = isEmptyInput || subMax <= 0 || subMin < 0 || subMin > subMax;
+                const passRate = subMax > 0 ? ((subMin / subMax) * 100).toFixed(0) : '0';
+
+                return (
+                  <div
+                    key={sub}
+                    className={`p-4 rounded-xl border ${
+                      isThresholdInvalid ? 'bg-red-50/50 border-red-300' : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <label className="block text-xs font-bold text-slate-800 uppercase mb-2">{sub}</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className="block text-[10px] font-semibold text-slate-500 mb-1">Passing Marks</span>
+                        <input
+                          type="number"
+                          min="0"
+                          max={subMax > 0 ? subMax : undefined}
+                          value={rawSubMin ?? ''}
+                          onChange={(e) => handleCriteriaChange(sub, e.target.value)}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+                        />
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-semibold text-slate-500 mb-1">Max Marks</span>
+                        <input
+                          type="number"
+                          min="1"
+                          value={rawSubMax ?? ''}
+                          onChange={(e) => handleSubjectMaxMarksChange(sub, e.target.value)}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+                        />
+                      </div>
+                    </div>
+                    <div className={`text-[10px] mt-1.5 font-medium ${isThresholdInvalid ? 'text-red-600' : 'text-slate-500'}`}>
+                      {rawSubMax === '' || subMax <= 0
+                        ? 'Enter valid max marks (> 0)'
+                        : rawSubMin === ''
+                        ? 'Enter passing marks'
+                        : isThresholdInvalid
+                        ? `Invalid: Passing marks must be 0 - ${subMax}`
+                        : `Pass Criteria: ${subMin} / ${subMax} (${passRate}%)`}
+                    </div>
                   </div>
-                  <div className="text-[10px] text-slate-400 mt-1">Default criteria: 40 marks</div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -358,13 +520,23 @@ export const UploadMarksheet: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {preview.records.map((rec, idx) => {
-                    const minReq = criteria[rec.subject] ?? 40;
-                    const isEligible = rec.marks >= minReq;
+                    const fallbackExamMax = typeof examMaxMarks === 'number' && examMaxMarks > 0 ? examMaxMarks : 100;
+                    const rawSubMax = maxMarksMap[rec.subject];
+                    const subMax = typeof rawSubMax === 'number' && rawSubMax > 0 ? rawSubMax : fallbackExamMax;
+                    const recMax = rec.max_marks ?? subMax;
+                    const rawCriteria = criteria[rec.subject];
+                    const rawMinReq = typeof rawCriteria === 'number' ? rawCriteria : Math.round(subMax * 0.4 * 100) / 100;
+                    const effectiveMin =
+                      recMax > 0 && subMax > 0 && recMax !== subMax
+                        ? Math.round((rawMinReq / subMax) * recMax * 100) / 100
+                        : rawMinReq;
+                    const isEligible = rec.marks >= effectiveMin;
+                    const isOutOfBounds = rec.marks < 0 || (recMax > 0 && rec.marks > recMax);
                     return (
                       <tr
                         key={idx}
                         className={`hover:bg-slate-50/70 transition ${
-                          rec.is_duplicate ? 'bg-amber-50/50' : rec.validation_errors.length > 0 ? 'bg-red-50/30' : ''
+                          rec.is_duplicate ? 'bg-amber-50/50' : (rec.validation_errors.length > 0 || isOutOfBounds) ? 'bg-red-50/30' : ''
                         }`}
                       >
                         <td className="px-5 py-3 text-slate-400 font-mono">{idx + 1}</td>
@@ -392,19 +564,24 @@ export const UploadMarksheet: React.FC = () => {
                             className="font-semibold text-slate-800 border border-slate-200 rounded px-2.5 py-1 text-xs w-44 focus:outline-none focus:border-brand-500"
                           />
                         </td>
-                        <td className="px-5 py-3 text-center">
-                          <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            value={rec.marks}
-                            onChange={(e) => handleRecordChange(idx, 'marks', e.target.value)}
-                            className={`w-16 text-center font-bold px-2 py-1 rounded border text-xs ${
-                              isEligible
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                                : 'bg-red-50 text-red-700 border-red-300'
-                            }`}
-                          />
+                        <td className="px-5 py-3 text-center whitespace-nowrap">
+                          <div className="inline-flex items-center space-x-1">
+                            <input
+                              type="number"
+                              min="0"
+                              max={recMax > 0 ? recMax : undefined}
+                              value={rec.marks}
+                              onChange={(e) => handleRecordChange(idx, 'marks', e.target.value)}
+                              className={`w-16 text-center font-bold px-2 py-1 rounded border text-xs ${
+                                isOutOfBounds
+                                  ? 'bg-red-100 text-red-800 border-red-400'
+                                  : isEligible
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                  : 'bg-red-50 text-red-700 border-red-300'
+                              }`}
+                            />
+                            <span className="text-xs font-mono text-slate-500">/ {recMax}</span>
+                          </div>
                         </td>
                         <td className="px-5 py-3 text-center whitespace-nowrap">
                           {isEligible ? (
@@ -425,13 +602,17 @@ export const UploadMarksheet: React.FC = () => {
                               <AlertTriangle className="w-3 h-3" />
                               <span>Duplicate (USN + Subject)</span>
                             </span>
-                          ) : rec.validation_errors.length > 0 ? (
+                          ) : (rec.validation_errors.length > 0 || isOutOfBounds) ? (
                             <span
                               className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-800"
-                              title={rec.validation_errors.join('; ')}
+                              title={
+                                isOutOfBounds
+                                  ? `Marks (${rec.marks}) must be between 0 and ${recMax}`
+                                  : rec.validation_errors.join('; ')
+                              }
                             >
                               <AlertCircle className="w-3 h-3" />
-                              <span>Error</span>
+                              <span>Invalid</span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">

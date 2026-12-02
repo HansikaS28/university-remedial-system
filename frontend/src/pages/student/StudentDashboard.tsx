@@ -182,7 +182,7 @@ export const StudentDashboard: React.FC = () => {
         <div className="p-5 border-b border-slate-200 flex justify-between items-center">
           <div>
             <h2 className="text-base font-bold text-slate-900">Course Marks Snapshot</h2>
-            <p className="text-xs text-slate-500">Threshold: Minimum 20 marks required per course</p>
+            <p className="text-xs text-slate-500">Threshold: Minimum passing marks defined per course</p>
           </div>
           <Link to="/student/marks" className="text-xs font-bold text-brand-600 hover:text-brand-800 flex items-center space-x-1">
             <span>Detailed Table</span>

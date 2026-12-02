@@ -22,7 +22,7 @@ interface RemedialStudent {
   department: string;
   semester: number;
   marks_obtained: number;
-  max_marks?: number;
+  max_marks: number;
   min_criteria: number;
   deficit: number;
 }
@@ -31,6 +31,7 @@ interface SubjectRemedialList {
   subject_code: string;
   subject_name: string;
   min_criteria: number;
+  max_marks?: number;
   total_remedial_students: number;
   students: RemedialStudent[];
 }
@@ -268,7 +269,7 @@ export const RemedialLists: React.FC = () => {
                       </td>
                       <td className="px-5 py-3.5 text-center whitespace-nowrap">
                         <span className="font-mono font-bold text-red-600 bg-red-50/80 px-2.5 py-1 rounded border border-red-200">
-                          {marksObtained} / {s.max_marks ?? 100}
+                          {marksObtained} / {s.max_marks}
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-center font-medium text-slate-600 whitespace-nowrap">

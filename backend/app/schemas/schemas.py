@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
@@ -59,7 +59,7 @@ class SubjectCreate(SubjectBase):
 class SubjectResponse(SubjectBase):
     id: int
     min_marks: Optional[float] = 20.0
-    max_marks: Optional[float] = 50.0
+    max_marks: Optional[float] = 100.0
     model_config = ConfigDict(from_attributes=True)
 
 # Eligibility Criteria Schemas
@@ -67,7 +67,15 @@ class EligibilityCriteriaUpdate(BaseModel):
     subject_id: int
     semester: int = 5
     min_marks: float = Field(..., ge=0, description="Minimum passing marks")
-    max_marks: float = Field(default=50.0, ge=1, description="Maximum marks")
+    max_marks: float = Field(default=100.0, gt=0, description="Maximum marks")
+
+    @model_validator(mode="after")
+    def validate_thresholds(self):
+        if self.min_marks > self.max_marks:
+            raise ValueError(
+                f"Minimum passing marks ({self.min_marks}) cannot exceed maximum marks ({self.max_marks})."
+            )
+        return self
 
 class EligibilityCriteriaResponse(BaseModel):
     id: int
@@ -85,6 +93,7 @@ class ExtractedRecord(BaseModel):
     name: str
     subject: str = ""
     marks: float = 0.0
+    max_marks: Optional[float] = Field(default=None, gt=0)
     department: Optional[str] = "Computer Science"
     semester: Optional[int] = 5
     is_duplicate: bool = False
@@ -102,12 +111,15 @@ class MarksheetPreviewResponse(BaseModel):
     has_errors: bool
     error_summary: List[str] = []
     default_criteria: Dict[str, float] = {}
+    detected_max_marks: Dict[str, float] = {}
 
 class ConfirmMarksheetRequest(BaseModel):
     filename: str
     file_type: str
     records: List[ExtractedRecord]
     criteria: Dict[str, float] # subject_name -> min_marks
+    max_marks_map: Dict[str, float] = {} # subject_name -> max_marks
+    default_max_marks: Optional[float] = Field(default=None, gt=0)
 
 # Marks Analysis & Segregation
 class StudentSubjectMarkDetail(BaseModel):
@@ -137,7 +149,7 @@ class SubjectRemedialStudent(BaseModel):
     department: str
     semester: int
     marks_obtained: float
-    max_marks: float = 100.0
+    max_marks: float
     min_criteria: float
     deficit: float
 
@@ -145,6 +157,7 @@ class SubjectRemedialList(BaseModel):
     subject_code: str
     subject_name: str
     min_criteria: float
+    max_marks: float = 100.0
     total_remedial_students: int
     students: List[SubjectRemedialStudent]
 
