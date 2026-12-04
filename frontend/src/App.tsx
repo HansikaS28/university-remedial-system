@@ -9,6 +9,10 @@ import { StudentRegister } from './pages/StudentRegister';
 import { TeacherRegister } from './pages/TeacherRegister';
 import { ForgotPassword } from './pages/ForgotPassword';
 import { TeacherApprovals } from './pages/admin/TeacherApprovals';
+import { AdminTeacherMonitoring } from './pages/admin/AdminTeacherMonitoring';
+import { AdminTeacherDetail } from './pages/admin/AdminTeacherDetail';
+import { ConsolidatedRemedialList } from './pages/admin/ConsolidatedRemedialList';
+import { AdminTimetable } from './pages/admin/AdminTimetable';
 import { TeacherDashboard } from './pages/teacher/TeacherDashboard';
 import { UploadMarksheet } from './pages/teacher/UploadMarksheet';
 import { RemedialLists } from './pages/teacher/RemedialLists';
@@ -29,57 +33,57 @@ const ProtectedLayout: React.FC<{
   allowMustChangePassword = false,
   children,
 }) => {
-  const { user, isAuthenticated, loading } = useAuth();
-  const location = useLocation();
-  const isAdmin = Boolean(user?.is_admin || user?.role === 'ADMIN');
+    const { user, isAuthenticated, loading } = useAuth();
+    const location = useLocation();
+    const isAdmin = Boolean(user?.is_admin || user?.role === 'ADMIN');
 
-  if (loading) {
+    if (loading) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50">
+          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-brand-600"></div>
+        </div>
+      );
+    }
+
+    if (!isAuthenticated || !user) {
+      return <Navigate to="/login" state={{ from: location }} replace />;
+    }
+
+    if (user.must_change_password && !allowMustChangePassword) {
+      return <Navigate to="/change-password" replace />;
+    }
+
+    if (requireAdmin && !isAdmin) {
+      return (
+        <Navigate
+          to={user.role === 'TEACHER' ? '/teacher/dashboard' : '/student/dashboard'}
+          replace
+        />
+      );
+    }
+
+    if (allowedRole && user.role !== allowedRole) {
+      const fallback =
+        user.role === 'ADMIN'
+          ? '/admin/teacher-approvals'
+          : user.role === 'TEACHER'
+            ? '/teacher/dashboard'
+            : '/student/dashboard';
+      return <Navigate to={fallback} replace />;
+    }
+
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-brand-600"></div>
+      <div className="min-h-screen flex flex-col bg-slate-50">
+        <Navbar />
+        <div className="flex-1 flex">
+          <Sidebar />
+          <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto overflow-y-auto">
+            {children}
+          </main>
+        </div>
       </div>
     );
-  }
-
-  if (!isAuthenticated || !user) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
-  }
-
-  if (user.must_change_password && !allowMustChangePassword) {
-    return <Navigate to="/change-password" replace />;
-  }
-
-  if (requireAdmin && !isAdmin) {
-    return (
-      <Navigate
-        to={user.role === 'TEACHER' ? '/teacher/dashboard' : '/student/dashboard'}
-        replace
-      />
-    );
-  }
-
-  if (allowedRole && user.role !== allowedRole) {
-    const fallback =
-      user.role === 'ADMIN'
-        ? '/admin/teacher-approvals'
-        : user.role === 'TEACHER'
-        ? '/teacher/dashboard'
-        : '/student/dashboard';
-    return <Navigate to={fallback} replace />;
-  }
-
-  return (
-    <div className="min-h-screen flex flex-col bg-slate-50">
-      <Navbar />
-      <div className="flex-1 flex">
-        <Sidebar />
-        <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto overflow-y-auto">
-          {children}
-        </main>
-      </div>
-    </div>
-  );
-};
+  };
 
 const RootRedirect: React.FC = () => {
   const { user, isAuthenticated, loading } = useAuth();
@@ -109,6 +113,38 @@ export const App: React.FC = () => {
             element={
               <ProtectedLayout requireAdmin>
                 <TeacherApprovals />
+              </ProtectedLayout>
+            }
+          />
+          <Route
+            path="/admin/teachers"
+            element={
+              <ProtectedLayout requireAdmin>
+                <AdminTeacherMonitoring />
+              </ProtectedLayout>
+            }
+          />
+          <Route
+            path="/admin/teachers/:teacherId"
+            element={
+              <ProtectedLayout requireAdmin>
+                <AdminTeacherDetail />
+              </ProtectedLayout>
+            }
+          />
+          <Route
+            path="/admin/remedial-list"
+            element={
+              <ProtectedLayout requireAdmin>
+                <ConsolidatedRemedialList />
+              </ProtectedLayout>
+            }
+          />
+          <Route
+            path="/admin/timetable"
+            element={
+              <ProtectedLayout requireAdmin>
+                <AdminTimetable />
               </ProtectedLayout>
             }
           />

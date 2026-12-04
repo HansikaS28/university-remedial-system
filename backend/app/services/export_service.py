@@ -10,9 +10,82 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
 class ExportService:
     @staticmethod
-    def export_excel(db: Session, semester: int = 5, subject_code: Optional[str] = None) -> io.BytesIO:
+    def export_consolidated_excel(
+        db: Session,
+        semester: Optional[int] = 5,
+        search: Optional[str] = None,
+        faculty: Optional[str] = None,
+        subject: Optional[str] = None,
+        student: Optional[str] = None,
+        date: Optional[str] = None,
+    ) -> io.BytesIO:
         output = io.BytesIO()
-        remedial_lists = MarksAnalyzerService.get_subject_remedial_lists(db, semester=semester)
+        consolidated = MarksAnalyzerService.get_consolidated_university_remedial_list(
+            db,
+            semester=semester,
+            search=search,
+            faculty=faculty,
+            subject=subject,
+            student=student,
+            date=date,
+        )
+
+        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+            summary_df = pd.DataFrame([{
+                "Unique Remedial Students": consolidated.unique_student_count,
+                "Total Subject-Wise Assignments": consolidated.total_remedial_assignments,
+                "Semester": semester if semester is not None else "All",
+                "Faculty Filter": faculty or "All",
+                "Subject Filter": subject or "All",
+                "Student Filter": student or "All",
+                "Date Filter": date or "All",
+                "Search Query": search or "None",
+            }])
+            summary_df.to_excel(writer, sheet_name="Summary", index=False)
+
+            if consolidated.records:
+                rows = [
+                    {
+                        "USN": r.usn,
+                        "Student Name": r.student_name,
+                        "Department": r.department,
+                        "Semester": r.semester,
+                        "Subject Code": r.subject_code,
+                        "Subject Name": r.subject_name,
+                        "Marks Obtained": r.marks_obtained,
+                        "Max Marks": r.max_marks,
+                        "Passing Criteria": r.min_criteria,
+                        "Deficit": r.deficit,
+                        "Faculty Name": r.faculty_name,
+                        "Remedial Date": r.session_date or "Not Scheduled",
+                        "Day": r.session_day,
+                        "Timing": r.timing,
+                        "Classroom": r.classroom or "-",
+                        "Published": "Yes" if r.is_published else "No",
+                    }
+                    for r in consolidated.records
+                ]
+                pd.DataFrame(rows).to_excel(writer, sheet_name="University Remedial List", index=False)
+            else:
+                pd.DataFrame([{
+                    "Notice": "No remedial records match the selected filters."
+                }]).to_excel(writer, sheet_name="University Remedial List", index=False)
+
+        output.seek(0)
+        return output
+
+    @staticmethod
+    def export_excel(
+        db: Session,
+        semester: int = 5,
+        subject_code: Optional[str] = None,
+        teacher_id: Optional[int] = None,
+        allow_global_fallback: bool = True,
+    ) -> io.BytesIO:
+        output = io.BytesIO()
+        remedial_lists = MarksAnalyzerService.get_subject_remedial_lists(
+            db, semester=semester, teacher_id=teacher_id, allow_global_fallback=allow_global_fallback
+        )
 
         with pd.ExcelWriter(output, engine='openpyxl') as writer:
             all_rows = []
@@ -56,7 +129,13 @@ class ExportService:
         return output
 
     @staticmethod
-    def export_pdf(db: Session, semester: int = 5, subject_code: Optional[str] = None) -> io.BytesIO:
+    def export_pdf(
+        db: Session,
+        semester: int = 5,
+        subject_code: Optional[str] = None,
+        teacher_id: Optional[int] = None,
+        allow_global_fallback: bool = True,
+    ) -> io.BytesIO:
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(
             buffer,
@@ -105,7 +184,9 @@ class ExportService:
         elements.append(Paragraph(f"Official Remedial Class Roster &bull; Semester {semester} &bull; {filter_text}", subtitle_style))
         elements.append(Spacer(1, 10))
 
-        remedial_lists = MarksAnalyzerService.get_subject_remedial_lists(db, semester=semester)
+        remedial_lists = MarksAnalyzerService.get_subject_remedial_lists(
+            db, semester=semester, teacher_id=teacher_id, allow_global_fallback=allow_global_fallback
+        )
 
         has_data = False
         for sub_list in remedial_lists:

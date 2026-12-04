@@ -1,9 +1,10 @@
+from datetime import datetime
 from typing import List, Dict, Any, Tuple, Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.models.models import (
     User, Student, Teacher, Subject, StudentMark,
-    EligibilityCriteria, RemedialClass, MarksheetUpload, MarksheetRecord
+    EligibilityCriteria, RemedialClass, RemedialEnrollment, MarksheetUpload, MarksheetRecord
 )
 from app.core.security import get_password_hash, generate_temporary_password
 from app.schemas.schemas import (
@@ -11,7 +12,9 @@ from app.schemas.schemas import (
     StudentSubjectMarkDetail,
     SubjectRemedialList,
     SubjectRemedialStudent,
-    TeacherDashboardStats
+    TeacherDashboardStats,
+    ConsolidatedRemedialRecord,
+    ConsolidatedRemedialResponse
 )
 
 class MarksAnalyzerService:
@@ -52,6 +55,16 @@ class MarksAnalyzerService:
             return "REMEDIAL REQUIRED"
 
     @staticmethod
+    def get_day_of_week(session_date: Optional[str]) -> str:
+        """Return day name (e.g. 'Saturday') for YYYY-MM-DD dates, or '-' when missing/invalid."""
+        if not session_date:
+            return "Not Scheduled"
+        try:
+            return datetime.strptime(session_date.strip(), "%Y-%m-%d").strftime("%A")
+        except Exception:
+            return "-"
+
+    @staticmethod
     def evaluate_and_save_marks(
         db: Session,
         records: List[Dict[str, Any]],
@@ -59,7 +72,8 @@ class MarksAnalyzerService:
         marksheet_id: Optional[int] = None,
         max_marks_map: Optional[Dict[str, float]] = None,
         default_max_marks: Optional[float] = None,
-        auto_commit: bool = True
+        auto_commit: bool = True,
+        teacher_id: Optional[int] = None
     ) -> Dict[str, Any]:
         """
         Processes extracted student marks records.
@@ -134,6 +148,12 @@ class MarksAnalyzerService:
         subject_max_cache: Dict[str, float] = {}
         subject_min_cache: Dict[str, float] = {}
 
+        resolved_teacher_id = teacher_id
+        if resolved_teacher_id is None and marksheet_id is not None:
+            upload_obj = db.query(MarksheetUpload).filter(MarksheetUpload.id == marksheet_id).first()
+            if upload_obj:
+                resolved_teacher_id = upload_obj.uploaded_by_teacher_id
+
         for sub_name in all_subjects_set:
             sub = db.query(Subject).filter(
                 (Subject.code == sub_name) | (Subject.name == sub_name)
@@ -144,10 +164,13 @@ class MarksAnalyzerService:
                     code=sub_name,
                     name=sub_name,
                     department="Computer Science",
-                    semester=5
+                    semester=5,
+                    teacher_id=resolved_teacher_id
                 )
                 db.add(sub)
                 db.flush()
+            elif sub.teacher_id is None and resolved_teacher_id is not None:
+                sub.teacher_id = resolved_teacher_id
             subject_cache[sub_name] = sub
 
             crit = db.query(EligibilityCriteria).filter(
@@ -389,12 +412,46 @@ class MarksAnalyzerService:
         return student, provisioned_cred
 
     @staticmethod
-    def get_latest_completed_upload(db: Session, upload_id: Optional[int] = None) -> Optional[MarksheetUpload]:
+    def get_latest_completed_upload(
+        db: Session,
+        upload_id: Optional[int] = None,
+        teacher_id: Optional[int] = None,
+        allow_global_fallback: bool = True
+    ) -> Optional[MarksheetUpload]:
         if upload_id is not None:
-            return db.query(MarksheetUpload).filter(MarksheetUpload.id == upload_id).first()
+            q = db.query(MarksheetUpload).filter(MarksheetUpload.id == upload_id)
+            if teacher_id is not None:
+                q = q.filter(MarksheetUpload.uploaded_by_teacher_id == teacher_id)
+            return q.first()
+
+        if teacher_id is not None:
+            teacher_upload = db.query(MarksheetUpload).filter(
+                MarksheetUpload.status == "COMPLETED",
+                MarksheetUpload.uploaded_by_teacher_id == teacher_id
+            ).order_by(MarksheetUpload.upload_date.desc(), MarksheetUpload.id.desc()).first()
+            if teacher_upload is not None or not allow_global_fallback:
+                return teacher_upload
+
         return db.query(MarksheetUpload).filter(
             MarksheetUpload.status == "COMPLETED"
         ).order_by(MarksheetUpload.upload_date.desc(), MarksheetUpload.id.desc()).first()
+
+    @staticmethod
+    def _allow_legacy_fallback(
+        db: Session,
+        teacher_id: Optional[int],
+        allow_global_fallback: bool
+    ) -> bool:
+        """
+        Allow legacy demo/unscoped StudentMark fallback only when global scope or admin bootstrap
+        is active and no completed MarksheetUpload exists anywhere in the database.
+        """
+        if not allow_global_fallback and teacher_id is not None:
+            return False
+        has_any_completed = db.query(MarksheetUpload.id).filter(
+            MarksheetUpload.status == "COMPLETED"
+        ).first() is not None
+        return not has_any_completed
 
     @staticmethod
     def get_upload_batch_records(
@@ -453,9 +510,13 @@ class MarksAnalyzerService:
     def get_subject_remedial_lists(
         db: Session,
         semester: int = 5,
-        upload_id: Optional[int] = None
+        upload_id: Optional[int] = None,
+        teacher_id: Optional[int] = None,
+        allow_global_fallback: bool = True
     ) -> List[SubjectRemedialList]:
-        active_upload = MarksAnalyzerService.get_latest_completed_upload(db, upload_id=upload_id)
+        active_upload = MarksAnalyzerService.get_latest_completed_upload(
+            db, upload_id=upload_id, teacher_id=teacher_id, allow_global_fallback=allow_global_fallback
+        )
 
         if active_upload is not None:
             batch_rows = MarksAnalyzerService.get_upload_batch_records(
@@ -505,6 +566,9 @@ class MarksAnalyzerService:
                     students=student_entries
                 ))
             return result
+
+        if not MarksAnalyzerService._allow_legacy_fallback(db, teacher_id, allow_global_fallback):
+            return []
 
         # Fallback when no confirmed MarksheetUpload exists (e.g., seeded demo DB)
         subjects = db.query(Subject).filter(Subject.semester == semester).all()
@@ -655,13 +719,168 @@ class MarksAnalyzerService:
         )
 
     @staticmethod
+    def get_teacher_students(
+        db: Session,
+        semester: int = 5,
+        search: Optional[str] = None,
+        subject: Optional[str] = None,
+        status: Optional[str] = None,
+        upload_id: Optional[int] = None,
+        teacher_id: Optional[int] = None,
+        allow_global_fallback: bool = True
+    ) -> List[Dict[str, Any]]:
+        active_upload = MarksAnalyzerService.get_latest_completed_upload(
+            db, upload_id=upload_id, teacher_id=teacher_id, allow_global_fallback=allow_global_fallback
+        )
+        results: List[Dict[str, Any]] = []
+
+        if active_upload is not None:
+            batch_rows = MarksAnalyzerService.get_upload_batch_records(
+                db, active_upload.id, semester=semester
+            )
+            search_lower = search.strip().lower() if search else None
+            grouped_students: Dict[int, Dict[str, Any]] = {}
+
+            for r in batch_rows:
+                s = r.student
+                if search_lower and (search_lower not in s.usn.lower() and search_lower not in s.name.lower()):
+                    continue
+
+                if s.id not in grouped_students:
+                    grouped_students[s.id] = {"student": s, "marks": []}
+
+                actual_max, effective_min, eval_status = MarksAnalyzerService._resolve_batch_row_metrics(
+                    db, r, semester
+                )
+                grouped_students[s.id]["marks"].append({
+                    "subject_code": r.subject.code,
+                    "subject_name": r.subject.name,
+                    "marks_obtained": r.marks_obtained,
+                    "max_marks": actual_max,
+                    "min_criteria": effective_min,
+                    "status": eval_status
+                })
+
+            for entry in grouped_students.values():
+                s = entry["student"]
+                marks_list = entry["marks"]
+                remedial_count = sum(1 for m in marks_list if m["status"] == "REMEDIAL REQUIRED")
+                is_eligible = (remedial_count == 0 and len(marks_list) > 0)
+
+                if subject:
+                    sub_matches = any(
+                        subject.lower() in m["subject_code"].lower() or subject.lower() in m["subject_name"].lower()
+                        for m in marks_list
+                    )
+                    if not sub_matches:
+                        continue
+
+                if status:
+                    status_upper = status.upper().strip()
+                    if status_upper == "ELIGIBLE" and not is_eligible:
+                        continue
+                    elif status_upper == "REMEDIAL REQUIRED" and is_eligible:
+                        continue
+
+                results.append({
+                    "id": s.id,
+                    "usn": s.usn,
+                    "name": s.name,
+                    "department": s.department,
+                    "semester": s.semester,
+                    "has_account": bool(s.user),
+                    "account_username": s.user.username if s.user else None,
+                    "must_change_password": bool(s.user.must_change_password) if s.user else False,
+                    "marks": marks_list,
+                    "remedial_count": remedial_count,
+                    "is_eligible": is_eligible
+                })
+
+            return results
+
+        if not MarksAnalyzerService._allow_legacy_fallback(db, teacher_id, allow_global_fallback):
+            return []
+
+        # Fallback when no confirmed MarksheetUpload exists anywhere (seeded demo DB)
+        query = db.query(Student).filter(Student.semester == semester)
+        if search:
+            search_term = f"%{search.strip()}%"
+            query = query.filter((Student.usn.ilike(search_term)) | (Student.name.ilike(search_term)))
+
+        students = query.all()
+        criteria_list = db.query(EligibilityCriteria).filter(EligibilityCriteria.semester == semester).all()
+        criteria_map = {c.subject_id: (c.min_marks, c.max_marks) for c in criteria_list}
+
+        for s in students:
+            marks_list = []
+            for m in s.marks:
+                min_c, crit_max = criteria_map.get(m.subject_id, (40.0, None))
+                actual_max = m.max_marks if m.max_marks and m.max_marks > 0 else (crit_max or 100.0)
+                effective_min = MarksAnalyzerService.get_effective_min_criteria(min_c, actual_max, crit_max)
+                eval_status = MarksAnalyzerService.calculate_status(m.marks_obtained, effective_min)
+                if m.status != eval_status:
+                    m.status = eval_status
+
+                marks_list.append({
+                    "subject_code": m.subject.code,
+                    "subject_name": m.subject.name,
+                    "marks_obtained": m.marks_obtained,
+                    "max_marks": actual_max,
+                    "min_criteria": effective_min,
+                    "status": eval_status
+                })
+
+            remedial_count = sum(1 for m in marks_list if m["status"] == "REMEDIAL REQUIRED")
+            is_eligible = (remedial_count == 0 and len(marks_list) > 0)
+
+            if subject:
+                sub_matches = any(
+                    subject.lower() in m["subject_code"].lower() or subject.lower() in m["subject_name"].lower()
+                    for m in marks_list
+                )
+                if not sub_matches:
+                    continue
+
+            if status:
+                status_upper = status.upper().strip()
+                if status_upper == "ELIGIBLE" and not is_eligible:
+                    continue
+                elif status_upper == "REMEDIAL REQUIRED" and is_eligible:
+                    continue
+
+            results.append({
+                "id": s.id,
+                "usn": s.usn,
+                "name": s.name,
+                "department": s.department,
+                "semester": s.semester,
+                "has_account": bool(s.user),
+                "account_username": s.user.username if s.user else None,
+                "must_change_password": bool(s.user.must_change_password) if s.user else False,
+                "marks": marks_list,
+                "remedial_count": remedial_count,
+                "is_eligible": is_eligible
+            })
+
+        db.commit()
+        return results
+
+    @staticmethod
     def get_dashboard_stats(
         db: Session,
         semester: int = 5,
-        upload_id: Optional[int] = None
+        upload_id: Optional[int] = None,
+        teacher_id: Optional[int] = None,
+        allow_global_fallback: bool = True
     ) -> TeacherDashboardStats:
-        active_upload = MarksAnalyzerService.get_latest_completed_upload(db, upload_id=upload_id)
+        active_upload = MarksAnalyzerService.get_latest_completed_upload(
+            db, upload_id=upload_id, teacher_id=teacher_id, allow_global_fallback=allow_global_fallback
+        )
         subject_breakdown = []
+        total_students = 0
+        remedial_count = 0
+        eligible_students = 0
+        total_subjects = 0
 
         if active_upload is not None:
             batch_rows = MarksAnalyzerService.get_upload_batch_records(
@@ -707,7 +926,7 @@ class MarksAnalyzerService:
                     "eligible_count": max(0, tot - rem),
                     "remedial_percentage": round((rem / tot * 100) if tot > 0 else 0, 1)
                 })
-        else:
+        elif MarksAnalyzerService._allow_legacy_fallback(db, teacher_id, allow_global_fallback):
             students = db.query(Student).filter(Student.semester == semester).all()
             total_students = len(students)
 
@@ -744,7 +963,13 @@ class MarksAnalyzerService:
                     "remedial_percentage": round((rem_count / total_evaluated * 100) if total_evaluated > 0 else 0, 1)
                 })
 
-        recent_uploads_q = db.query(MarksheetUpload).order_by(
+        uploads_q = db.query(MarksheetUpload)
+        if teacher_id is not None and not allow_global_fallback:
+            uploads_q = uploads_q.filter(MarksheetUpload.uploaded_by_teacher_id == teacher_id)
+        elif teacher_id is not None and db.query(MarksheetUpload.id).filter(MarksheetUpload.uploaded_by_teacher_id == teacher_id).first() is not None:
+            uploads_q = uploads_q.filter(MarksheetUpload.uploaded_by_teacher_id == teacher_id)
+
+        recent_uploads_q = uploads_q.order_by(
             MarksheetUpload.upload_date.desc(), MarksheetUpload.id.desc()
         ).limit(5).all()
         recent_uploads = [{
@@ -756,11 +981,253 @@ class MarksAnalyzerService:
             "status": u.status
         } for u in recent_uploads_q]
 
+        classes_q = db.query(RemedialClass).join(Subject).filter(Subject.semester == semester)
+        if teacher_id is not None:
+            if allow_global_fallback:
+                classes_q = classes_q.filter(
+                    (RemedialClass.teacher_id == teacher_id) | (RemedialClass.teacher_id.is_(None))
+                )
+            else:
+                classes_q = classes_q.filter(RemedialClass.teacher_id == teacher_id)
+
+        assigned_classes = []
+        for c in classes_q.order_by(RemedialClass.session_date.asc(), RemedialClass.start_time.asc()).all():
+            enrolled_cnt = db.query(RemedialEnrollment).filter(
+                RemedialEnrollment.remedial_class_id == c.id
+            ).count()
+            assigned_classes.append({
+                "id": c.id,
+                "subject_id": c.subject_id,
+                "subject_code": c.subject.code,
+                "subject_name": c.subject.name,
+                "teacher_id": c.teacher_id,
+                "faculty_name": c.faculty_name,
+                "session_date": c.session_date,
+                "session_day": MarksAnalyzerService.get_day_of_week(c.session_date),
+                "start_time": c.start_time,
+                "end_time": c.end_time,
+                "classroom": c.classroom,
+                "is_published": c.is_published,
+                "enrolled_student_count": enrolled_cnt,
+            })
+
         return TeacherDashboardStats(
             total_students=total_students,
             eligible_students=eligible_students,
             remedial_students=remedial_count,
             total_subjects=total_subjects,
             subject_breakdown=subject_breakdown,
-            recent_uploads=recent_uploads
+            recent_uploads=recent_uploads,
+            assigned_classes=assigned_classes,
+        )
+
+    @staticmethod
+    def get_active_university_remedial_entries(
+        db: Session,
+        semester: Optional[int] = 5
+    ) -> List[Dict[str, Any]]:
+        """
+        Combine active remedial (student, subject) records across every teacher's latest completed
+        marksheet upload without dropping multiple remedial subjects per student.
+        """
+        completed_uploads = db.query(MarksheetUpload).filter(
+            MarksheetUpload.status == "COMPLETED"
+        ).order_by(MarksheetUpload.upload_date.desc(), MarksheetUpload.id.desc()).all()
+
+        latest_per_teacher: Dict[Optional[int], MarksheetUpload] = {}
+        for up in completed_uploads:
+            key = up.uploaded_by_teacher_id
+            if key not in latest_per_teacher:
+                latest_per_teacher[key] = up
+
+        deduped_pairs: Dict[Tuple[int, int], Dict[str, Any]] = {}
+
+        if latest_per_teacher:
+            # Process oldest-to-newest so newest teacher upload wins only if identical (student, subject) exists
+            ordered_uploads = sorted(
+                latest_per_teacher.values(),
+                key=lambda u: (u.upload_date or datetime.min, u.id),
+            )
+            for up in ordered_uploads:
+                batch_rows = MarksAnalyzerService.get_upload_batch_records(
+                    db, up.id, semester=semester
+                )
+                for r in batch_rows:
+                    eff_sem = r.student.semester if r.student else (semester or 5)
+                    actual_max, eff_min, eval_status = MarksAnalyzerService._resolve_batch_row_metrics(
+                        db, r, eff_sem
+                    )
+                    if eval_status != "REMEDIAL REQUIRED":
+                        continue
+                    pair = (r.student_id, r.subject_id)
+                    deduped_pairs[pair] = {
+                        "student": r.student,
+                        "subject": r.subject,
+                        "marks_obtained": r.marks_obtained,
+                        "max_marks": actual_max,
+                        "min_criteria": eff_min,
+                        "deficit": round(max(0.0, eff_min - r.marks_obtained), 2),
+                        "upload_teacher": up.teacher,
+                    }
+        else:
+            q = db.query(StudentMark).join(Student).join(Subject).filter(
+                StudentMark.status == "REMEDIAL REQUIRED"
+            )
+            if semester is not None:
+                q = q.filter(Student.semester == semester)
+            for m in q.all():
+                eff_sem = m.student.semester if m.student else (semester or 5)
+                actual_max, eff_min, eval_status = MarksAnalyzerService._resolve_batch_row_metrics(
+                    db, m, eff_sem
+                )
+                if eval_status != "REMEDIAL REQUIRED":
+                    continue
+                pair = (m.student_id, m.subject_id)
+                deduped_pairs[pair] = {
+                    "student": m.student,
+                    "subject": m.subject,
+                    "marks_obtained": m.marks_obtained,
+                    "max_marks": actual_max,
+                    "min_criteria": eff_min,
+                    "deficit": round(max(0.0, eff_min - m.marks_obtained), 2),
+                    "upload_teacher": m.subject.assigned_teacher if m.subject else None,
+                }
+
+        return list(deduped_pairs.values())
+
+    @staticmethod
+    def get_consolidated_university_remedial_list(
+        db: Session,
+        semester: Optional[int] = 5,
+        search: Optional[str] = None,
+        faculty: Optional[str] = None,
+        subject: Optional[str] = None,
+        student: Optional[str] = None,
+        date: Optional[str] = None
+    ) -> ConsolidatedRemedialResponse:
+        entries = MarksAnalyzerService.get_active_university_remedial_entries(db, semester=semester)
+
+        # Preload remedial classes and student enrollments for schedule metadata
+        all_classes = db.query(RemedialClass).order_by(
+            RemedialClass.session_date.asc(), RemedialClass.start_time.asc(), RemedialClass.id.asc()
+        ).all()
+        classes_by_subject: Dict[int, List[RemedialClass]] = {}
+        for rc in all_classes:
+            classes_by_subject.setdefault(rc.subject_id, []).append(rc)
+
+        enrolled_map: Dict[Tuple[int, int], RemedialClass] = {}
+        for enr in db.query(RemedialEnrollment).all():
+            if enr.remedial_class:
+                enrolled_map[(enr.student_id, enr.remedial_class.subject_id)] = enr.remedial_class
+
+        all_records: List[ConsolidatedRemedialRecord] = []
+        faculty_opts = set()
+        subject_opts: Dict[str, str] = {}
+        date_opts = set()
+
+        for item in entries:
+            st = item["student"]
+            sub = item["subject"]
+            up_teacher = item.get("upload_teacher")
+
+            rc = enrolled_map.get((st.id, sub.id))
+            if rc is None:
+                candidates = classes_by_subject.get(sub.id, [])
+                published = [c for c in candidates if c.is_published]
+                rc = published[0] if published else (candidates[0] if candidates else None)
+
+            if rc is not None:
+                fac_name = rc.faculty_name or (rc.teacher.name if rc.teacher else "Unassigned")
+                t_id = rc.teacher_id
+                sess_date = rc.session_date
+                sess_day = MarksAnalyzerService.get_day_of_week(sess_date)
+                start_t = rc.start_time
+                end_t = rc.end_time
+                timing = f"{start_t} - {end_t}"
+                room = rc.classroom
+                rc_id = rc.id
+                is_pub = bool(rc.is_published)
+            else:
+                fac_name = up_teacher.name if up_teacher else (
+                    sub.assigned_teacher.name if sub.assigned_teacher else "Unassigned"
+                )
+                t_id = up_teacher.id if up_teacher else sub.teacher_id
+                sess_date = None
+                sess_day = "Not Scheduled"
+                start_t = None
+                end_t = None
+                timing = "Not Scheduled"
+                room = None
+                rc_id = None
+                is_pub = False
+
+            faculty_opts.add(fac_name)
+            subject_opts[sub.code] = sub.name
+            if sess_date:
+                date_opts.add(sess_date)
+
+            all_records.append(ConsolidatedRemedialRecord(
+                student_id=st.id,
+                usn=st.usn,
+                student_name=st.name,
+                department=st.department,
+                semester=st.semester,
+                subject_id=sub.id,
+                subject_code=sub.code,
+                subject_name=sub.name,
+                marks_obtained=item["marks_obtained"],
+                max_marks=item["max_marks"],
+                min_criteria=item["min_criteria"],
+                deficit=item["deficit"],
+                teacher_id=t_id,
+                faculty_name=fac_name,
+                remedial_class_id=rc_id,
+                session_date=sess_date,
+                session_day=sess_day,
+                start_time=start_t,
+                end_time=end_t,
+                timing=timing,
+                classroom=room,
+                is_published=is_pub,
+            ))
+
+        filtered = all_records
+        if search:
+            q = search.strip().lower()
+            filtered = [
+                r for r in filtered
+                if q in r.student_name.lower()
+                or q in r.usn.lower()
+                or q in r.subject_code.lower()
+                or q in r.subject_name.lower()
+                or q in r.faculty_name.lower()
+            ]
+        if faculty:
+            f_q = faculty.strip().lower()
+            filtered = [r for r in filtered if f_q in r.faculty_name.lower()]
+        if subject:
+            s_q = subject.strip().lower()
+            filtered = [
+                r for r in filtered
+                if s_q == r.subject_code.lower() or s_q in r.subject_name.lower() or s_q in r.subject_code.lower()
+            ]
+        if student:
+            st_q = student.strip().lower()
+            filtered = [r for r in filtered if st_q in r.student_name.lower() or st_q in r.usn.lower()]
+        if date:
+            d_q = date.strip()
+            filtered = [r for r in filtered if r.session_date == d_q]
+
+        filtered.sort(key=lambda r: (r.usn, r.subject_code))
+        unique_students = len({r.student_id for r in filtered})
+
+        return ConsolidatedRemedialResponse(
+            unique_student_count=unique_students,
+            total_remedial_assignments=len(filtered),
+            records=filtered,
+            filter_options={
+                "faculties": sorted(faculty_opts),
+                "subjects": [{"code": k, "name": v} for k, v in sorted(subject_opts.items())],
+                "dates": sorted(date_opts),
+            },
         )

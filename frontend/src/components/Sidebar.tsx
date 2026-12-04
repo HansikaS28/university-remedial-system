@@ -11,7 +11,10 @@ import {
   Award,
   CheckCircle2,
   KeyRound,
-  UserCheck
+  UserCheck,
+  Eye,
+  ClipboardList,
+  CalendarClock
 } from 'lucide-react';
 
 export const Sidebar: React.FC = () => {
@@ -30,6 +33,9 @@ export const Sidebar: React.FC = () => {
 
   const adminNav = [
     { name: 'Teacher Approvals', path: '/admin/teacher-approvals', icon: UserCheck },
+    { name: 'Teacher Monitoring', path: '/admin/teachers', icon: Eye },
+    { name: 'University Remedial List', path: '/admin/remedial-list', icon: ClipboardList },
+    { name: 'Centralized Timetable', path: '/admin/timetable', icon: CalendarClock },
   ];
 
   const studentNav = [
@@ -41,10 +47,10 @@ export const Sidebar: React.FC = () => {
   const navItems = mustChangePassword
     ? [{ name: 'Change Password', path: '/change-password', icon: KeyRound }]
     : [
-        ...(isTeacher ? teacherNav : isAdmin ? [] : studentNav),
-        ...(isAdmin ? adminNav : []),
-        { name: 'Change Password', path: '/change-password', icon: KeyRound },
-      ];
+      ...(isTeacher ? teacherNav : isAdmin ? [] : studentNav),
+      ...(isAdmin ? adminNav : []),
+      { name: 'Change Password', path: '/change-password', icon: KeyRound },
+    ];
 
   return (
     <aside className="w-64 bg-slate-900 text-slate-300 flex-shrink-0 min-h-[calc(100vh-4rem)] flex flex-col justify-between">
@@ -61,10 +67,9 @@ export const Sidebar: React.FC = () => {
                   key={item.path}
                   to={item.path}
                   className={({ isActive }) =>
-                    `flex items-center space-x-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
-                      isActive
-                        ? 'bg-brand-600 text-white shadow-sm'
-                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    `flex items-center space-x-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${isActive
+                      ? 'bg-brand-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                     }`
                   }
                 >

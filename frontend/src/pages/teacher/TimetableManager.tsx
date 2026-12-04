@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
 import {
   Calendar,
   Clock,
@@ -21,8 +22,10 @@ interface RemedialSchedule {
   subject_id: number;
   subject_code: string;
   subject_name: string;
+  teacher_id?: number | null;
   faculty_name: string;
   session_date: string;
+  session_day?: string | null;
   start_time: string;
   end_time: string;
   classroom: string;
@@ -38,14 +41,16 @@ interface SubjectItem {
 }
 
 export const TimetableManager: React.FC = () => {
+  const { user } = useAuth();
   const [schedules, setSchedules] = useState<RemedialSchedule[]>([]);
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
 
   // Form state
   const [subjectId, setSubjectId] = useState<number>(1);
-  const [facultyName, setFacultyName] = useState('Prof. Rajesh Sharma');
+  const [facultyName, setFacultyName] = useState(user?.name || '');
   const [sessionDate, setSessionDate] = useState('2026-12-05');
   const [startTime, setStartTime] = useState('10:00 AM');
   const [endTime, setEndTime] = useState('11:00 AM');
@@ -54,7 +59,12 @@ export const TimetableManager: React.FC = () => {
   const [isPublished, setIsPublished] = useState(true);
 
   // Conflict warning state
-  const [conflict, setConflict] = useState<{ has_conflict: boolean; conflict_type?: string; message?: string } | null>(null);
+  const [conflict, setConflict] = useState<{
+    has_conflict: boolean;
+    conflict_type?: string;
+    message?: string;
+    conflicts?: Array<{ conflict_type: string; message: string }>;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -87,7 +97,8 @@ export const TimetableManager: React.FC = () => {
 
     const timer = setTimeout(async () => {
       try {
-        const res = await api.post('/timetable/check-conflicts', {
+        const query = editingId ? `?exclude_id=${editingId}` : '';
+        const res = await api.post(`/timetable/check-conflicts${query}`, {
           subject_id: Number(subjectId),
           faculty_name: facultyName.trim(),
           session_date: sessionDate.trim(),
@@ -98,20 +109,52 @@ export const TimetableManager: React.FC = () => {
           is_published: isPublished,
         });
         setConflict(res.data);
-      } catch (e) {
-        // Ignore check error
+      } catch (e: any) {
+        if (e.response?.data?.detail) {
+          setErrorMsg(e.response.data.detail);
+        }
       }
     }, 400);
 
     return () => clearTimeout(timer);
-  }, [subjectId, facultyName, sessionDate, startTime, endTime, classroom, showModal]);
+  }, [subjectId, facultyName, sessionDate, startTime, endTime, classroom, showModal, editingId]);
 
-  const handleCreateSchedule = async (force: boolean = false) => {
+  const openCreateModal = () => {
+    setEditingId(null);
+    if (subjects.length > 0) setSubjectId(subjects[0].id);
+    setFacultyName(user?.name || '');
+    setSessionDate('2026-12-05');
+    setStartTime('10:00 AM');
+    setEndTime('11:00 AM');
+    setClassroom('Room 204');
+    setInstructions('');
+    setIsPublished(true);
+    setConflict(null);
+    setErrorMsg(null);
+    setShowModal(true);
+  };
+
+  const openEditModal = (item: RemedialSchedule) => {
+    setEditingId(item.id);
+    setSubjectId(item.subject_id);
+    setFacultyName(item.faculty_name);
+    setSessionDate(item.session_date);
+    setStartTime(item.start_time);
+    setEndTime(item.end_time);
+    setClassroom(item.classroom);
+    setInstructions(item.additional_instructions || '');
+    setIsPublished(item.is_published);
+    setConflict(null);
+    setErrorMsg(null);
+    setShowModal(true);
+  };
+
+  const handleSaveSchedule = async () => {
     setSubmitting(true);
     setErrorMsg(null);
 
     try {
-      await api.post(`/timetable?force=${force}`, {
+      const payload = {
         subject_id: Number(subjectId),
         faculty_name: facultyName.trim(),
         session_date: sessionDate.trim(),
@@ -120,12 +163,17 @@ export const TimetableManager: React.FC = () => {
         classroom: classroom.trim(),
         additional_instructions: instructions.trim(),
         is_published: isPublished,
-      });
+      };
+      if (editingId) {
+        await api.put(`/timetable/${editingId}`, payload);
+      } else {
+        await api.post('/timetable', payload);
+      }
 
       setShowModal(false);
       fetchSchedulesAndSubjects();
     } catch (err: any) {
-      setErrorMsg(err.response?.data?.detail || 'Failed to create schedule.');
+      setErrorMsg(err.response?.data?.detail || 'Failed to save schedule.');
     } finally {
       setSubmitting(false);
     }
@@ -162,7 +210,7 @@ export const TimetableManager: React.FC = () => {
         </div>
 
         <button
-          onClick={() => setShowModal(true)}
+          onClick={openCreateModal}
           className="inline-flex items-center space-x-1.5 px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold rounded-lg shadow-sm transition"
         >
           <Plus className="w-4 h-4" />
@@ -201,7 +249,9 @@ export const TimetableManager: React.FC = () => {
             <div className="space-y-2 text-xs text-slate-600">
               <div className="flex items-center space-x-2">
                 <Calendar className="w-4 h-4 text-slate-400" />
-                <span className="font-semibold">{item.session_date}</span>
+                <span className="font-semibold">
+                  {item.session_date} {item.session_day ? `(${item.session_day})` : ''}
+                </span>
               </div>
               <div className="flex items-center space-x-2">
                 <Clock className="w-4 h-4 text-slate-400" />
@@ -230,6 +280,13 @@ export const TimetableManager: React.FC = () => {
                 Enrolled Students: <b className="text-slate-800">{item.enrolled_student_count}</b>
               </span>
               <div className="flex items-center space-x-2">
+                <button
+                  onClick={() => openEditModal(item)}
+                  className="p-1 text-slate-500 hover:text-brand-700 transition"
+                  title="Edit Session"
+                >
+                  <Edit className="w-4 h-4" />
+                </button>
                 <button
                   onClick={() => handleTogglePublish(item.id)}
                   className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition ${
@@ -274,12 +331,21 @@ export const TimetableManager: React.FC = () => {
 
             {/* Live Timetable Conflict Alert */}
             {conflict?.has_conflict && (
-              <div className="p-3.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl text-xs space-y-1">
-                <div className="font-bold flex items-center space-x-1.5 text-amber-800">
-                  <AlertTriangle className="w-4 h-4 text-amber-600" />
-                  <span>Timetable Conflict Detected: {conflict.conflict_type}</span>
+              <div className="p-3.5 bg-red-50 border border-red-300 text-red-900 rounded-xl text-xs space-y-1.5">
+                <div className="font-bold flex items-center space-x-1.5 text-red-800">
+                  <AlertTriangle className="w-4 h-4 text-red-600" />
+                  <span>Timetable Conflict Detected (Cannot Save)</span>
                 </div>
-                <p className="leading-relaxed">{conflict.message}</p>
+                <ul className="list-disc pl-4 space-y-1">
+                  {(conflict.conflicts && conflict.conflicts.length > 0
+                    ? conflict.conflicts
+                    : [{ conflict_type: conflict.conflict_type || 'CONFLICT', message: conflict.message || '' }]
+                  ).map((c, idx) => (
+                    <li key={idx}>
+                      <b>{c.conflict_type}:</b> {c.message}
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 
@@ -387,25 +453,14 @@ export const TimetableManager: React.FC = () => {
               >
                 Cancel
               </button>
-              {conflict?.has_conflict ? (
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => handleCreateSchedule(true)}
-                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition shadow-sm"
-                >
-                  {submitting ? 'Creating...' : 'Override & Save Anyway'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => handleCreateSchedule(false)}
-                  className="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-bold transition shadow-sm"
-                >
-                  {submitting ? 'Saving...' : 'Save & Publish Session'}
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={submitting || Boolean(conflict?.has_conflict)}
+                onClick={handleSaveSchedule}
+                className="px-5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-bold transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {submitting ? 'Saving...' : editingId ? 'Save Changes' : 'Save & Publish Session'}
+              </button>
             </div>
           </div>
         </div>

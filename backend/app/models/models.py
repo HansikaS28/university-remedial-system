@@ -96,7 +96,9 @@ class Subject(Base):
     name = Column(String(150), nullable=False) # e.g. Database Management Systems
     department = Column(String(100), nullable=False, default="Computer Science")
     semester = Column(Integer, nullable=False, default=5)
+    teacher_id = Column(Integer, ForeignKey("teachers.id", ondelete="SET NULL"), nullable=True)
 
+    assigned_teacher = relationship("Teacher", foreign_keys=[teacher_id])
     criteria = relationship("EligibilityCriteria", back_populates="subject", cascade="all, delete-orphan")
     marks = relationship("StudentMark", back_populates="subject", cascade="all, delete-orphan")
     remedial_classes = relationship("RemedialClass", back_populates="subject", cascade="all, delete-orphan")

@@ -235,11 +235,13 @@ class TeacherDashboardStats(BaseModel):
     total_subjects: int
     subject_breakdown: List[Dict[str, Any]]
     recent_uploads: List[Dict[str, Any]]
+    assigned_classes: List[Dict[str, Any]] = []
 
 # Timetable & Remedial Class
 class RemedialClassBase(BaseModel):
     subject_id: int
-    faculty_name: str
+    teacher_id: Optional[int] = None
+    faculty_name: str = ""
     session_date: str # YYYY-MM-DD
     start_time: str # "10:00 AM" or "10:00"
     end_time: str # "11:00 AM" or "11:00"
@@ -252,6 +254,7 @@ class RemedialClassCreate(RemedialClassBase):
 
 class RemedialClassUpdate(BaseModel):
     subject_id: Optional[int] = None
+    teacher_id: Optional[int] = None
     faculty_name: Optional[str] = None
     session_date: Optional[str] = None
     start_time: Optional[str] = None
@@ -264,11 +267,66 @@ class RemedialClassResponse(RemedialClassBase):
     id: int
     subject_code: str
     subject_name: str
+    session_day: Optional[str] = None
     enrolled_student_count: int
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
+
+class ConflictDetail(BaseModel):
+    conflict_type: str
+    message: str
+    conflicting_class_id: Optional[int] = None
+    affected_students: List[str] = []
 
 class ConflictWarning(BaseModel):
     has_conflict: bool
     conflict_type: Optional[str] = None
     message: Optional[str] = None
+    conflicts: List[ConflictDetail] = []
+
+# Admin University-Wide Management Schemas
+class AdminTeacherSummary(BaseModel):
+    id: int
+    user_id: int
+    name: str
+    employee_id: Optional[str] = None
+    email: Optional[str] = None
+    department: str
+    approval_status: str
+    is_admin: bool = False
+    subjects_count: int = 0
+    total_students: int = 0
+    remedial_students: int = 0
+    uploaded_marksheets_count: int = 0
+    timetables_count: int = 0
+    assigned_subjects: List[str] = []
+
+class ConsolidatedRemedialRecord(BaseModel):
+    student_id: int
+    usn: str
+    student_name: str
+    department: str
+    semester: int
+    subject_id: int
+    subject_code: str
+    subject_name: str
+    marks_obtained: float
+    max_marks: float
+    min_criteria: float
+    deficit: float
+    teacher_id: Optional[int] = None
+    faculty_name: str
+    remedial_class_id: Optional[int] = None
+    session_date: Optional[str] = None
+    session_day: str = "Not Scheduled"
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    timing: str = "Not Scheduled"
+    classroom: Optional[str] = None
+    is_published: bool = False
+
+class ConsolidatedRemedialResponse(BaseModel):
+    unique_student_count: int
+    total_remedial_assignments: int
+    records: List[ConsolidatedRemedialRecord]
+    filter_options: Dict[str, Any] = {}

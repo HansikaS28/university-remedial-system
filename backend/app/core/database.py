@@ -75,6 +75,12 @@ def ensure_schema_updates(target_engine=engine):
             with target_engine.begin() as conn:
                 conn.execute(text("ALTER TABLE students ALTER COLUMN user_id DROP NOT NULL"))
 
+    if inspector.has_table("subjects"):
+        subject_cols = {col["name"] for col in inspector.get_columns("subjects")}
+        if "teacher_id" not in subject_cols:
+            with target_engine.begin() as conn:
+                conn.execute(text("ALTER TABLE subjects ADD COLUMN teacher_id INTEGER"))
+
     if inspector.has_table("teachers"):
         teacher_cols = {col["name"] for col in inspector.get_columns("teachers")}
         with target_engine.begin() as conn:
@@ -143,6 +149,13 @@ def on_first_connect(dbapi_connection, connection_record):
                     if "reviewed_by_user_id" not in tcols:
                         cursor.execute("ALTER TABLE teachers ADD COLUMN reviewed_by_user_id INTEGER")
                         changed = True
+                cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='subjects'")
+                if cursor.fetchone():
+                    cursor.execute("PRAGMA table_info(subjects)")
+                    scols = {row[1] for row in cursor.fetchall()}
+                    if "teacher_id" not in scols:
+                        cursor.execute("ALTER TABLE subjects ADD COLUMN teacher_id INTEGER")
+                        changed = True
                 if changed:
                     dbapi_connection.commit()
         else:
@@ -192,6 +205,17 @@ def on_first_connect(dbapi_connection, connection_record):
                         changed = True
                     if "reviewed_by_user_id" not in tcols:
                         cursor.execute("ALTER TABLE teachers ADD COLUMN reviewed_by_user_id INTEGER")
+                        changed = True
+                cursor.execute(
+                    "SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'subjects'"
+                )
+                if cursor.fetchone():
+                    cursor.execute(
+                        "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'subjects'"
+                    )
+                    scols = {row[0] for row in cursor.fetchall()}
+                    if "teacher_id" not in scols:
+                        cursor.execute("ALTER TABLE subjects ADD COLUMN teacher_id INTEGER")
                         changed = True
                 if changed and not getattr(dbapi_connection, "autocommit", False):
                     dbapi_connection.commit()

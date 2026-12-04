@@ -1787,6 +1787,450 @@ def test_forgot_password_and_single_use_expiring_token_reset(monkeypatch):
     finally:
         app.dependency_overrides.clear()
 
+
+def test_admin_teacher_monitoring_and_record_isolation():
+    """
+    Verify:
+    - Admin sees all approved teachers (excluding pending/rejected) and can view individual
+      teacher dashboards (details, subjects, students, uploads, remedial lists, timetables)
+      without impersonation or teacher passwords.
+    - Regular teachers are restricted to their own uploads, subjects, classes, and students.
+    - Students cannot access admin or teacher endpoints.
+    """
+    from app.core.database import get_db
+    from app.core.security import get_password_hash
+    from app.models.models import User, Teacher, Student
+
+    IsoSession = _make_isolated_db()
+
+    def override_get_db():
+        db = IsoSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        db = IsoSession()
+        admin_u = User(
+            username="mon_admin",
+            email="mon_admin@university.edu",
+            hashed_password=get_password_hash("AdminMon!2026"),
+            role="TEACHER",
+            is_active=True,
+            is_admin=True,
+        )
+        t1_u = User(
+            username="t1@university.edu",
+            email="t1@university.edu",
+            hashed_password=get_password_hash("TeacherOne!2026"),
+            role="TEACHER",
+            is_active=True,
+            is_admin=False,
+        )
+        t2_u = User(
+            username="t2@university.edu",
+            email="t2@university.edu",
+            hashed_password=get_password_hash("TeacherTwo!2026"),
+            role="TEACHER",
+            is_active=True,
+            is_admin=False,
+        )
+        tp_u = User(
+            username="tp@university.edu",
+            email="tp@university.edu",
+            hashed_password=get_password_hash("TeacherPend!2026"),
+            role="TEACHER",
+            is_active=True,
+            is_admin=False,
+        )
+        db.add_all([admin_u, t1_u, t2_u, tp_u])
+        db.flush()
+
+        db.add(Teacher(user_id=admin_u.id, name="Admin Root", department="Admin", employee_id="EMP_MON_ADM", approval_status="APPROVED"))
+        t1 = Teacher(user_id=t1_u.id, name="Prof. Alpha", department="CS", employee_id="EMP_MON_1", approval_status="APPROVED")
+        t2 = Teacher(user_id=t2_u.id, name="Prof. Beta", department="IT", employee_id="EMP_MON_2", approval_status="APPROVED")
+        db.add_all([t1, t2, Teacher(user_id=tp_u.id, name="Prof. Pending", department="EC", employee_id="EMP_MON_P", approval_status="PENDING")])
+        db.commit()
+        t1_id, t2_id = t1.id, t2.id
+        db.close()
+
+        with TestClient(app) as c:
+            adm_h = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'username': 'mon_admin', 'password': 'AdminMon!2026'}).json()['access_token']}"}
+            t1_h = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'username': 't1@university.edu', 'password': 'TeacherOne!2026'}).json()['access_token']}"}
+            t2_h = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'username': 't2@university.edu', 'password': 'TeacherTwo!2026'}).json()['access_token']}"}
+
+            # Teacher 1 uploads DBMS
+            up1 = c.post("/api/v1/teacher/confirm-marksheet", headers=t1_h, json={
+                "filename": "alpha_dbms.xlsx",
+                "file_type": "excel",
+                "records": [
+                    {"usn": "1AB23CS301", "name": "Stu One", "subject": "DBMS", "marks": 12.0, "max_marks": 50.0, "semester": 5},
+                    {"usn": "1AB23CS302", "name": "Stu Two", "subject": "DBMS", "marks": 42.0, "max_marks": 50.0, "semester": 5},
+                ],
+                "criteria": {"DBMS": 20.0},
+                "max_marks_map": {"DBMS": 50.0},
+            })
+            assert up1.status_code == 200
+            s1_temp = up1.json()["provisioned_accounts"][0]["temporary_password"]
+
+            # Teacher 2 uploads OS
+            up2 = c.post("/api/v1/teacher/confirm-marksheet", headers=t2_h, json={
+                "filename": "beta_os.xlsx",
+                "file_type": "excel",
+                "records": [
+                    {"usn": "1AB23CS303", "name": "Stu Three", "subject": "OS", "marks": 15.0, "max_marks": 50.0, "semester": 5},
+                ],
+                "criteria": {"OS": 20.0},
+                "max_marks_map": {"OS": 50.0},
+            })
+            assert up2.status_code == 200
+
+            # Admin lists approved teachers only (Pending excluded)
+            t_list = c.get("/api/v1/admin/teachers?semester=5", headers=adm_h)
+            assert t_list.status_code == 200
+            by_name = {item["name"]: item for item in t_list.json()}
+            assert "Prof. Alpha" in by_name
+            assert "Prof. Beta" in by_name
+            assert "Prof. Pending" not in by_name
+            assert by_name["Prof. Alpha"]["assigned_subjects"] == ["DBMS"]
+            assert by_name["Prof. Beta"]["assigned_subjects"] == ["OS"]
+
+            # Admin opens Teacher 1 monitoring dashboard cleanly without teacher password
+            d1 = c.get(f"/api/v1/admin/teachers/{t1_id}/dashboard?semester=5", headers=adm_h)
+            assert d1.status_code == 200
+            d1_json = d1.json()
+            assert d1_json["teacher"]["name"] == "Prof. Alpha"
+            assert [s["code"] for s in d1_json["assigned_subjects"]] == ["DBMS"]
+            assert [st["usn"] for st in d1_json["students"]] == ["1AB23CS301", "1AB23CS302"]
+            assert [u["filename"] for u in d1_json["uploaded_marksheets"]] == ["alpha_dbms.xlsx"]
+            assert d1_json["remedial_lists"][0]["students"][0]["usn"] == "1AB23CS301"
+
+            # Admin opens Teacher 2 monitoring dashboard
+            d2 = c.get(f"/api/v1/admin/teachers/{t2_id}/dashboard?semester=5", headers=adm_h)
+            assert d2.status_code == 200
+            assert [s["code"] for s in d2.json()["assigned_subjects"]] == ["OS"]
+            assert [st["usn"] for st in d2.json()["students"]] == ["1AB23CS303"]
+
+            # Teacher 1 sees ONLY Teacher 1's own records and cannot touch admin endpoints or Teacher 2's student
+            t1_students = c.get("/api/v1/teacher/students?semester=5", headers=t1_h).json()
+            assert [s["usn"] for s in t1_students] == ["1AB23CS301", "1AB23CS302"]
+            assert c.get("/api/v1/admin/teachers", headers=t1_h).status_code == 403
+            assert c.get("/api/v1/admin/remedial-list", headers=t1_h).status_code == 403
+            assert c.get("/api/v1/admin/timetable", headers=t1_h).status_code == 403
+
+            db_s3 = IsoSession()
+            try:
+                stu3_id = db_s3.query(Student).filter(Student.usn == "1AB23CS303").first().id
+            finally:
+                db_s3.close()
+            assert c.post(f"/api/v1/teacher/students/{stu3_id}/reset-password", headers=t1_h).status_code == 403
+
+            # Student cannot access admin endpoints
+            s1_tok = c.post("/api/v1/auth/login", json={"username": "1AB23CS301", "password": s1_temp}).json()["access_token"]
+            s1_h = {"Authorization": f"Bearer {s1_tok}"}
+            c.post("/api/v1/auth/change-password", headers=s1_h, json={"current_password": s1_temp, "new_password": "StuNewPass123"})
+            s1_h2 = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'username': '1AB23CS301', 'password': 'StuNewPass123'}).json()['access_token']}"}
+            assert c.get("/api/v1/admin/teachers", headers=s1_h2).status_code == 403
+            assert c.get("/api/v1/admin/remedial-list", headers=s1_h2).status_code == 403
+            assert c.get("/api/v1/teacher/dashboard", headers=s1_h2).status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_consolidated_university_remedial_list_filters_and_excel_export():
+    """
+    Verify:
+    - Combines active remedial records from every teacher.
+    - Preserves multiple remedial subjects per student while separating unique_student_count
+      and total_remedial_assignments.
+    - Supports filtering by faculty, subject, student, date, and search keyword.
+    - Exports a valid filtered Excel workbook.
+    """
+    import io
+    import pandas as pd
+    from app.core.database import get_db
+    from app.core.security import get_password_hash
+    from app.models.models import User, Teacher, Subject
+
+    IsoSession = _make_isolated_db()
+
+    def override_get_db():
+        db = IsoSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        db = IsoSession()
+        adm_u = User(username="cons_adm", email="cons_adm@u.edu", hashed_password=get_password_hash("AdminCon!2026"), role="TEACHER", is_active=True, is_admin=True)
+        t1_u = User(username="cons_t1@u.edu", email="cons_t1@u.edu", hashed_password=get_password_hash("Teach1!2026"), role="TEACHER", is_active=True, is_admin=False)
+        t2_u = User(username="cons_t2@u.edu", email="cons_t2@u.edu", hashed_password=get_password_hash("Teach2!2026"), role="TEACHER", is_active=True, is_admin=False)
+        db.add_all([adm_u, t1_u, t2_u])
+        db.flush()
+        db.add(Teacher(user_id=adm_u.id, name="Admin Con", department="Admin", employee_id="EMP_CON_A", approval_status="APPROVED"))
+        t1 = Teacher(user_id=t1_u.id, name="Prof. Priya", department="CS", employee_id="EMP_CON_1", approval_status="APPROVED")
+        t2 = Teacher(user_id=t2_u.id, name="Prof. Arjun", department="CS", employee_id="EMP_CON_2", approval_status="APPROVED")
+        db.add_all([t1, t2])
+        db.commit()
+        t1_id, t2_id = t1.id, t2.id
+        db.close()
+
+        with TestClient(app) as c:
+            adm_h = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'username': 'cons_adm', 'password': 'AdminCon!2026'}).json()['access_token']}"}
+            t1_h = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'username': 'cons_t1@u.edu', 'password': 'Teach1!2026'}).json()['access_token']}"}
+            t2_h = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'username': 'cons_t2@u.edu', 'password': 'Teach2!2026'}).json()['access_token']}"}
+
+            # Teacher 1 uploads DBMS: S1 fails (10/50), S2 fails (14/50), S3 passes (40/50)
+            c.post("/api/v1/teacher/confirm-marksheet", headers=t1_h, json={
+                "filename": "dbms.xlsx",
+                "file_type": "excel",
+                "records": [
+                    {"usn": "1AB23CS401", "name": "Rhea Nair", "subject": "DBMS", "marks": 10.0, "max_marks": 50.0, "semester": 5},
+                    {"usn": "1AB23CS402", "name": "Vikram Joshi", "subject": "DBMS", "marks": 14.0, "max_marks": 50.0, "semester": 5},
+                    {"usn": "1AB23CS403", "name": "Meera Rao", "subject": "DBMS", "marks": 40.0, "max_marks": 50.0, "semester": 5},
+                ],
+                "criteria": {"DBMS": 20.0},
+                "max_marks_map": {"DBMS": 50.0},
+            })
+
+            # Teacher 2 uploads CN: S1 fails again (12/50), S2 passes (35/50)
+            c.post("/api/v1/teacher/confirm-marksheet", headers=t2_h, json={
+                "filename": "cn.xlsx",
+                "file_type": "excel",
+                "records": [
+                    {"usn": "1AB23CS401", "name": "Rhea Nair", "subject": "CN", "marks": 12.0, "max_marks": 50.0, "semester": 5},
+                    {"usn": "1AB23CS402", "name": "Vikram Joshi", "subject": "CN", "marks": 35.0, "max_marks": 50.0, "semester": 5},
+                ],
+                "criteria": {"CN": 20.0},
+                "max_marks_map": {"CN": 50.0},
+            })
+
+            db_s = IsoSession()
+            try:
+                dbms_id = db_s.query(Subject).filter(Subject.code == "DBMS").first().id
+                cn_id = db_s.query(Subject).filter(Subject.code == "CN").first().id
+            finally:
+                db_s.close()
+
+            # Schedule non-overlapping classes for DBMS (Saturday 2026-12-12) and CN (Sunday 2026-12-13)
+            assert c.post("/api/v1/admin/timetable", headers=adm_h, json={
+                "subject_id": dbms_id, "teacher_id": t1_id, "faculty_name": "Prof. Priya",
+                "session_date": "2026-12-12", "start_time": "10:00 AM", "end_time": "11:00 AM",
+                "classroom": "Room 101", "is_published": True,
+            }).status_code == 200
+            assert c.post("/api/v1/admin/timetable", headers=adm_h, json={
+                "subject_id": cn_id, "teacher_id": t2_id, "faculty_name": "Prof. Arjun",
+                "session_date": "2026-12-13", "start_time": "02:00 PM", "end_time": "03:00 PM",
+                "classroom": "Room 102", "is_published": True,
+            }).status_code == 200
+
+            # Unfiltered consolidated view: 2 unique students (Rhea, Vikram), 3 total remedial assignments
+            all_res = c.get("/api/v1/admin/remedial-list?semester=5", headers=adm_h)
+            assert all_res.status_code == 200
+            data = all_res.json()
+            assert data["unique_student_count"] == 2
+            assert data["total_remedial_assignments"] == 3
+            pairs = {(r["usn"], r["subject_code"]): (r["faculty_name"], r["session_date"], r["session_day"], r["timing"]) for r in data["records"]}
+            assert pairs[("1AB23CS401", "DBMS")] == ("Prof. Priya", "2026-12-12", "Saturday", "10:00 AM - 11:00 AM")
+            assert pairs[("1AB23CS401", "CN")] == ("Prof. Arjun", "2026-12-13", "Sunday", "02:00 PM - 03:00 PM")
+            assert pairs[("1AB23CS402", "DBMS")][0] == "Prof. Priya"
+
+            # Filters
+            by_fac = c.get("/api/v1/admin/remedial-list?semester=5&faculty=Arjun", headers=adm_h).json()
+            assert by_fac["unique_student_count"] == 1 and by_fac["total_remedial_assignments"] == 1
+            assert by_fac["records"][0]["subject_code"] == "CN"
+
+            by_sub = c.get("/api/v1/admin/remedial-list?semester=5&subject=DBMS", headers=adm_h).json()
+            assert by_sub["unique_student_count"] == 2 and by_sub["total_remedial_assignments"] == 2
+
+            by_stu = c.get("/api/v1/admin/remedial-list?semester=5&student=Rhea", headers=adm_h).json()
+            assert by_stu["unique_student_count"] == 1 and by_stu["total_remedial_assignments"] == 2
+
+            by_date = c.get("/api/v1/admin/remedial-list?semester=5&date=2026-12-13", headers=adm_h).json()
+            assert by_date["total_remedial_assignments"] == 1
+
+            # Excel export
+            xl = c.get("/api/v1/admin/remedial-list/export/excel?semester=5", headers=adm_h)
+            assert xl.status_code == 200
+            df_sum = pd.read_excel(io.BytesIO(xl.content), sheet_name="Summary")
+            df_list = pd.read_excel(io.BytesIO(xl.content), sheet_name="University Remedial List")
+            assert int(df_sum["Unique Remedial Students"].iloc[0]) == 2
+            assert int(df_sum["Total Subject-Wise Assignments"].iloc[0]) == 3
+            assert len(df_list) == 3
+            assert set(df_list["Day"]) == {"Saturday", "Sunday"}
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_centralized_timetable_reassignment_and_overlap_conflicts():
+    """
+    Verify:
+    - Conflict detection catches overlapping schedules for the same student (STUDENT_CONFLICT),
+      overlapping faculty (FACULTY_CONFLICT), and overlapping room (ROOM_CONFLICT), warns cleanly,
+      blocks saving invalid schedules (409), and preserves existing valid schedules.
+    - Admin faculty reassignment and date/timing edits immediately reflect on teacher dashboards
+      and teacher timetables, while non-admin teachers cannot edit other teachers' sessions.
+    """
+    from app.core.database import get_db
+    from app.core.security import get_password_hash
+    from app.models.models import User, Teacher, Subject, RemedialClass
+
+    IsoSession = _make_isolated_db()
+
+    def override_get_db():
+        db = IsoSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        db = IsoSession()
+        adm_u = User(username="tt_adm", email="tt_adm@u.edu", hashed_password=get_password_hash("AdminTT!2026"), role="TEACHER", is_active=True, is_admin=True)
+        t1_u = User(username="tt_t1@u.edu", email="tt_t1@u.edu", hashed_password=get_password_hash("TeachTT1!2026"), role="TEACHER", is_active=True, is_admin=False)
+        t2_u = User(username="tt_t2@u.edu", email="tt_t2@u.edu", hashed_password=get_password_hash("TeachTT2!2026"), role="TEACHER", is_active=True, is_admin=False)
+        db.add_all([adm_u, t1_u, t2_u])
+        db.flush()
+        db.add(Teacher(user_id=adm_u.id, name="Admin TT", department="Admin", employee_id="EMP_TT_A", approval_status="APPROVED"))
+        t1 = Teacher(user_id=t1_u.id, name="Prof. One", department="CS", employee_id="EMP_TT_1", approval_status="APPROVED")
+        t2 = Teacher(user_id=t2_u.id, name="Prof. Two", department="CS", employee_id="EMP_TT_2", approval_status="APPROVED")
+        db.add_all([t1, t2])
+        db.commit()
+        t1_id, t2_id = t1.id, t2.id
+        db.close()
+
+        with TestClient(app) as c:
+            adm_h = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'username': 'tt_adm', 'password': 'AdminTT!2026'}).json()['access_token']}"}
+            t1_h = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'username': 'tt_t1@u.edu', 'password': 'TeachTT1!2026'}).json()['access_token']}"}
+            t2_h = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'username': 'tt_t2@u.edu', 'password': 'TeachTT2!2026'}).json()['access_token']}"}
+
+            # Student 1AB23CS501 fails BOTH DBMS and CN; Student 1AB23CS502 fails ONLY ADA
+            c.post("/api/v1/teacher/confirm-marksheet", headers=t1_h, json={
+                "filename": "multi.xlsx",
+                "file_type": "excel",
+                "records": [
+                    {"usn": "1AB23CS501", "name": "Overlap Stu", "subject": "DBMS", "marks": 10.0, "max_marks": 50.0, "semester": 5},
+                    {"usn": "1AB23CS501", "name": "Overlap Stu", "subject": "CN", "marks": 12.0, "max_marks": 50.0, "semester": 5},
+                    {"usn": "1AB23CS502", "name": "Other Stu", "subject": "ADA", "marks": 11.0, "max_marks": 50.0, "semester": 5},
+                ],
+                "criteria": {"DBMS": 20.0, "CN": 20.0, "ADA": 20.0},
+                "max_marks_map": {"DBMS": 50.0, "CN": 50.0, "ADA": 50.0},
+            })
+
+            db_s = IsoSession()
+            try:
+                dbms_id = db_s.query(Subject).filter(Subject.code == "DBMS").first().id
+                cn_id = db_s.query(Subject).filter(Subject.code == "CN").first().id
+                ada_id = db_s.query(Subject).filter(Subject.code == "ADA").first().id
+            finally:
+                db_s.close()
+
+            # Admin schedules DBMS for Prof. One on 2026-12-12 10:00 AM - 11:00 AM in Room 101
+            cls1 = c.post("/api/v1/admin/timetable", headers=adm_h, json={
+                "subject_id": dbms_id, "teacher_id": t1_id, "faculty_name": "Prof. One",
+                "session_date": "2026-12-12", "start_time": "10:00 AM", "end_time": "11:00 AM",
+                "classroom": "Room 101", "is_published": True,
+            })
+            assert cls1.status_code == 200
+            cls1_id = cls1.json()["id"]
+
+            # 1. Student overlap warning + block (CN scheduled at 10:30 AM - 11:30 AM with DIFFERENT room & DIFFERENT teacher!)
+            stu_chk = c.post("/api/v1/admin/timetable/check-conflicts", headers=adm_h, json={
+                "subject_id": cn_id, "teacher_id": t2_id, "faculty_name": "Prof. Two",
+                "session_date": "2026-12-12", "start_time": "10:30 AM", "end_time": "11:30 AM",
+                "classroom": "Room 202", "is_published": True,
+            })
+            assert stu_chk.status_code == 200
+            assert stu_chk.json()["has_conflict"] is True
+            assert stu_chk.json()["conflict_type"] == "STUDENT_CONFLICT"
+            assert any("1AB23CS501" in s for s in stu_chk.json()["conflicts"][0]["affected_students"])
+
+            stu_post = c.post("/api/v1/admin/timetable", headers=adm_h, json={
+                "subject_id": cn_id, "teacher_id": t2_id, "faculty_name": "Prof. Two",
+                "session_date": "2026-12-12", "start_time": "10:30 AM", "end_time": "11:30 AM",
+                "classroom": "Room 202", "is_published": True,
+            })
+            assert stu_post.status_code == 409
+
+            # 2. Faculty overlap check + block (ADA has non-overlapping student 502, Room 202, SAME teacher Prof. One)
+            fac_chk = c.post("/api/v1/admin/timetable/check-conflicts", headers=adm_h, json={
+                "subject_id": ada_id, "teacher_id": t1_id, "faculty_name": "Prof. One",
+                "session_date": "2026-12-12", "start_time": "10:30 AM", "end_time": "11:30 AM",
+                "classroom": "Room 202", "is_published": True,
+            })
+            assert fac_chk.status_code == 200
+            assert fac_chk.json()["has_conflict"] is True
+            assert fac_chk.json()["conflict_type"] == "FACULTY_CONFLICT"
+
+            fac_post = c.post("/api/v1/admin/timetable", headers=adm_h, json={
+                "subject_id": ada_id, "teacher_id": t1_id, "faculty_name": "Prof. One",
+                "session_date": "2026-12-12", "start_time": "10:30 AM", "end_time": "11:30 AM",
+                "classroom": "Room 202", "is_published": True,
+            })
+            assert fac_post.status_code == 409
+
+            # Verify existing valid class was NOT deleted
+            db_v = IsoSession()
+            try:
+                assert db_v.query(RemedialClass).count() == 1
+            finally:
+                db_v.close()
+
+            # 3. Admin reassigns DBMS from Prof. One to Prof. Two and moves to Monday 2026-12-14 09:00 AM - 10:00 AM
+            reassigned = c.put(f"/api/v1/admin/timetable/{cls1_id}", headers=adm_h, json={
+                "teacher_id": t2_id,
+                "session_date": "2026-12-14",
+                "start_time": "09:00 AM",
+                "end_time": "10:00 AM",
+            })
+            assert reassigned.status_code == 200
+            r_data = reassigned.json()
+            assert r_data["teacher_id"] == t2_id
+            assert r_data["faculty_name"] == "Prof. Two"
+            assert r_data["session_date"] == "2026-12-14"
+            assert r_data["session_day"] == "Monday"
+
+            # Verify reflected in Teacher dashboards & timetables, and Teacher 1 cannot edit reassigned class
+            t1_tt = c.get("/api/v1/timetable?semester=5", headers=t1_h).json()
+            t2_tt = c.get("/api/v1/timetable?semester=5", headers=t2_h).json()
+            t2_dash = c.get("/api/v1/teacher/dashboard?semester=5", headers=t2_h).json()
+            assert len(t1_tt) == 0
+            assert len(t2_tt) == 1 and t2_tt[0]["id"] == cls1_id and t2_tt[0]["session_day"] == "Monday"
+            assert len(t2_dash["assigned_classes"]) == 1 and t2_dash["assigned_classes"][0]["faculty_name"] == "Prof. Two"
+            assert c.put(f"/api/v1/timetable/{cls1_id}", headers=t1_h, json={"classroom": "Room 999"}).status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_schema_migration_adds_subject_teacher_id_to_legacy_db():
+    """Verify ensure_schema_updates safely adds subjects.teacher_id without losing existing subjects."""
+    from sqlalchemy import create_engine, inspect, text
+    from app.core.database import ensure_schema_updates
+
+    legacy_engine = create_engine("sqlite:///:memory:")
+    with legacy_engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE subjects (id INTEGER PRIMARY KEY, code VARCHAR(50) NOT NULL, "
+            "name VARCHAR(150) NOT NULL, department VARCHAR(100) NOT NULL, semester INTEGER NOT NULL)"
+        ))
+        conn.execute(text(
+            "INSERT INTO subjects (id, code, name, department, semester) "
+            "VALUES (1, 'DBMS', 'Database Management Systems', 'CS', 5)"
+        ))
+
+    ensure_schema_updates(legacy_engine)
+    cols = {c["name"] for c in inspect(legacy_engine).get_columns("subjects")}
+    assert "teacher_id" in cols
+
+    with legacy_engine.connect() as conn:
+        row = conn.execute(text("SELECT code, name FROM subjects WHERE id = 1")).fetchone()
+        assert row[0] == "DBMS" and row[1] == "Database Management Systems"
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])
 

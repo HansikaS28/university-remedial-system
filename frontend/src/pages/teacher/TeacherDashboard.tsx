@@ -51,6 +51,19 @@ interface DashboardStats {
     total_records: number;
     status: string;
   }>;
+  assigned_classes?: Array<{
+    id: number;
+    subject_code: string;
+    subject_name: string;
+    faculty_name: string;
+    session_date: string;
+    session_day?: string;
+    start_time: string;
+    end_time: string;
+    classroom: string;
+    is_published: boolean;
+    enrolled_student_count: number;
+  }>;
 }
 
 interface StudentRecord {
@@ -334,6 +347,44 @@ export const TeacherDashboard: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Assigned Remedial Schedule Snapshot */}
+      {stats?.assigned_classes && stats.assigned_classes.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Assigned Remedial Classes</h2>
+              <p className="text-xs text-slate-500">Schedules assigned to you or updated by university administration</p>
+            </div>
+            <Link
+              to="/teacher/timetable"
+              className="text-xs font-semibold text-brand-600 hover:text-brand-800 inline-flex items-center space-x-1"
+            >
+              <span>Open Timetable Manager</span>
+              <ArrowUpRight className="w-4 h-4" />
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {stats.assigned_classes.map((cls) => (
+              <div key={cls.id} className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-1">
+                <div className="flex justify-between items-center">
+                  <span className="font-mono font-bold text-brand-700">{cls.subject_code}</span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${cls.is_published ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                    {cls.is_published ? 'Published' : 'Draft'}
+                  </span>
+                </div>
+                <div className="font-semibold text-slate-800">{cls.subject_name}</div>
+                <div className="text-slate-600">
+                  {cls.session_date} ({cls.session_day || '-'}) &bull; {cls.start_time} - {cls.end_time}
+                </div>
+                <div className="text-slate-500">
+                  Room: <b>{cls.classroom}</b> &bull; Enrolled: <b>{cls.enrolled_student_count}</b>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Student Records List with Real-time Search and Filter */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">

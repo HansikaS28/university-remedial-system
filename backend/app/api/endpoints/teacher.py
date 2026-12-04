@@ -9,7 +9,8 @@ from app.core.database import get_db
 from app.core.config import settings
 from app.core.security import get_password_hash, generate_temporary_password
 from app.models.models import (
-    User, Teacher, Student, Subject, StudentMark, EligibilityCriteria, MarksheetUpload, MarksheetRecord
+    User, Teacher, Student, Subject, StudentMark, EligibilityCriteria,
+    MarksheetUpload, MarksheetRecord, RemedialClass, RemedialEnrollment
 )
 from app.schemas.schemas import (
     TeacherDashboardStats,
@@ -29,6 +30,33 @@ from app.services.timetable_service import TimetableService
 
 router = APIRouter()
 
+
+def _is_admin_teacher(teacher: Teacher) -> bool:
+    return bool(teacher.user and (teacher.user.is_admin or teacher.user.role == "ADMIN"))
+
+
+def _get_teacher_authorized_subject_ids(db: Session, teacher: Teacher, semester: Optional[int] = None) -> set:
+    sub_ids = {
+        s.id for s in db.query(Subject.id).filter(Subject.teacher_id == teacher.id).all()
+    }
+    rec_ids = {
+        r[0] for r in db.query(MarksheetRecord.subject_id)
+        .join(MarksheetUpload, MarksheetRecord.marksheet_id == MarksheetUpload.id)
+        .filter(MarksheetUpload.uploaded_by_teacher_id == teacher.id)
+        .distinct()
+        .all()
+    }
+    cls_ids = {
+        c.subject_id for c in db.query(RemedialClass).filter(RemedialClass.teacher_id == teacher.id).all()
+    }
+    all_ids = sub_ids | rec_ids | cls_ids
+    if semester is not None and all_ids:
+        all_ids = {
+            s.id for s in db.query(Subject.id).filter(Subject.id.in_(all_ids), Subject.semester == semester).all()
+        }
+    return all_ids
+
+
 @router.get("/dashboard", response_model=TeacherDashboardStats)
 def get_dashboard(
     semester: int = Query(5, ge=1, le=8),
@@ -36,7 +64,13 @@ def get_dashboard(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    return MarksAnalyzerService.get_dashboard_stats(db, semester=semester, upload_id=upload_id)
+    return MarksAnalyzerService.get_dashboard_stats(
+        db,
+        semester=semester,
+        upload_id=upload_id,
+        teacher_id=current_teacher.id,
+        allow_global_fallback=_is_admin_teacher(current_teacher),
+    )
 
 @router.post("/upload-marksheet", response_model=MarksheetPreviewResponse)
 async def upload_marksheet(
@@ -100,7 +134,8 @@ def confirm_marksheet(
             marksheet_id=upload_record.id,
             max_marks_map=req.max_marks_map,
             default_max_marks=req.default_max_marks,
-            auto_commit=False
+            auto_commit=False,
+            teacher_id=current_teacher.id
         )
 
         TimetableService.sync_enrollments_for_upload(
@@ -139,145 +174,16 @@ def list_students(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    active_upload = MarksAnalyzerService.get_latest_completed_upload(db, upload_id=upload_id)
-    results = []
-
-    if active_upload is not None:
-        batch_rows = MarksAnalyzerService.get_upload_batch_records(
-            db, active_upload.id, semester=semester
-        )
-        search_lower = search.strip().lower() if search else None
-        grouped_students: Dict[int, Dict[str, Any]] = {}
-
-        for r in batch_rows:
-            s = r.student
-            if search_lower and (search_lower not in s.usn.lower() and search_lower not in s.name.lower()):
-                continue
-
-            if s.id not in grouped_students:
-                grouped_students[s.id] = {
-                    "student": s,
-                    "marks": []
-                }
-
-            actual_max, effective_min, eval_status = MarksAnalyzerService._resolve_batch_row_metrics(
-                db, r, semester
-            )
-            grouped_students[s.id]["marks"].append({
-                "subject_code": r.subject.code,
-                "subject_name": r.subject.name,
-                "marks_obtained": r.marks_obtained,
-                "max_marks": actual_max,
-                "min_criteria": effective_min,
-                "status": eval_status
-            })
-
-        for entry in grouped_students.values():
-            s = entry["student"]
-            marks_list = entry["marks"]
-            remedial_count = sum(1 for m in marks_list if m["status"] == "REMEDIAL REQUIRED")
-            is_eligible = (remedial_count == 0 and len(marks_list) > 0)
-
-            if subject:
-                sub_matches = any(
-                    subject.lower() in m["subject_code"].lower() or subject.lower() in m["subject_name"].lower()
-                    for m in marks_list
-                )
-                if not sub_matches:
-                    continue
-
-            if status:
-                status_upper = status.upper().strip()
-                if status_upper == "ELIGIBLE" and not is_eligible:
-                    continue
-                elif status_upper == "REMEDIAL REQUIRED" and is_eligible:
-                    continue
-
-            results.append({
-                "id": s.id,
-                "usn": s.usn,
-                "name": s.name,
-                "department": s.department,
-                "semester": s.semester,
-                "has_account": bool(s.user),
-                "account_username": s.user.username if s.user else None,
-                "must_change_password": bool(s.user.must_change_password) if s.user else False,
-                "marks": marks_list,
-                "remedial_count": remedial_count,
-                "is_eligible": is_eligible
-            })
-
-        return results
-
-    # Fallback when no confirmed MarksheetUpload exists (e.g., seeded demo DB)
-    query = db.query(Student).filter(Student.semester == semester)
-
-    if search:
-        search_term = f"%{search.strip()}%"
-        query = query.filter((Student.usn.ilike(search_term)) | (Student.name.ilike(search_term)))
-
-    students = query.all()
-
-    # Load active criteria map for the semester to guarantee single source of truth
-    criteria_list = db.query(EligibilityCriteria).filter(EligibilityCriteria.semester == semester).all()
-    criteria_map = {c.subject_id: (c.min_marks, c.max_marks) for c in criteria_list}
-
-    for s in students:
-        marks_list = []
-        for m in s.marks:
-            min_c, crit_max = criteria_map.get(m.subject_id, (40.0, None))
-            actual_max = m.max_marks if m.max_marks and m.max_marks > 0 else (crit_max or 100.0)
-            effective_min = MarksAnalyzerService.get_effective_min_criteria(min_c, actual_max, crit_max)
-            # Use canonical MarksAnalyzerService eligibility function
-            eval_status = MarksAnalyzerService.calculate_status(m.marks_obtained, effective_min)
-            if m.status != eval_status:
-                m.status = eval_status
-
-            marks_list.append({
-                "subject_code": m.subject.code,
-                "subject_name": m.subject.name,
-                "marks_obtained": m.marks_obtained,
-                "max_marks": actual_max,
-                "min_criteria": effective_min,
-                "status": eval_status
-            })
-
-        # Calculate remedial count strictly from the unified per-subject evaluated status
-        remedial_count = sum(1 for m in marks_list if m["status"] == "REMEDIAL REQUIRED")
-        is_eligible = (remedial_count == 0 and len(marks_list) > 0)
-
-        # Apply optional filtering by subject or status
-        if subject:
-            sub_matches = any(
-                subject.lower() in m["subject_code"].lower() or subject.lower() in m["subject_name"].lower()
-                for m in marks_list
-            )
-            if not sub_matches:
-                continue
-
-        if status:
-            status_upper = status.upper().strip()
-            if status_upper == "ELIGIBLE" and not is_eligible:
-                continue
-            elif status_upper == "REMEDIAL REQUIRED" and is_eligible:
-                continue
-
-        results.append({
-            "id": s.id,
-            "usn": s.usn,
-            "name": s.name,
-            "department": s.department,
-            "semester": s.semester,
-            "has_account": bool(s.user),
-            "account_username": s.user.username if s.user else None,
-            "must_change_password": bool(s.user.must_change_password) if s.user else False,
-            "marks": marks_list,
-            "remedial_count": remedial_count,
-            "is_eligible": is_eligible
-        })
-
-    db.commit()
-    return results
+    return MarksAnalyzerService.get_teacher_students(
+        db=db,
+        semester=semester,
+        search=search,
+        subject=subject,
+        status=status,
+        upload_id=upload_id,
+        teacher_id=current_teacher.id,
+        allow_global_fallback=_is_admin_teacher(current_teacher),
+    )
 
 @router.post("/students/{student_id}/reset-password", response_model=ResetStudentPasswordResponse)
 def reset_student_password(
@@ -288,6 +194,33 @@ def reset_student_password(
     student = db.query(Student).filter(Student.id == student_id).first()
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
+
+    if not _is_admin_teacher(current_teacher):
+        in_teacher_upload = (
+            db.query(MarksheetRecord.id)
+            .join(MarksheetUpload, MarksheetRecord.marksheet_id == MarksheetUpload.id)
+            .filter(
+                MarksheetRecord.student_id == student.id,
+                MarksheetUpload.uploaded_by_teacher_id == current_teacher.id,
+            )
+            .first()
+            is not None
+        )
+        in_teacher_class = (
+            db.query(RemedialEnrollment.id)
+            .join(RemedialClass, RemedialEnrollment.remedial_class_id == RemedialClass.id)
+            .filter(
+                RemedialEnrollment.student_id == student.id,
+                RemedialClass.teacher_id == current_teacher.id,
+            )
+            .first()
+            is not None
+        )
+        if not (in_teacher_upload or in_teacher_class):
+            raise HTTPException(
+                status_code=403,
+                detail="You are not authorized to reset credentials for a student outside your classes."
+            )
 
     temp_password = generate_temporary_password()
     hashed_pwd = get_password_hash(temp_password)
@@ -342,7 +275,13 @@ def get_remedial_lists(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    return MarksAnalyzerService.get_subject_remedial_lists(db, semester=semester, upload_id=upload_id)
+    return MarksAnalyzerService.get_subject_remedial_lists(
+        db,
+        semester=semester,
+        upload_id=upload_id,
+        teacher_id=current_teacher.id,
+        allow_global_fallback=_is_admin_teacher(current_teacher),
+    )
 
 @router.get("/criteria", response_model=List[EligibilityCriteriaResponse])
 def get_criteria(
@@ -350,7 +289,12 @@ def get_criteria(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    subjects = db.query(Subject).filter(Subject.semester == semester).all()
+    subjects_q = db.query(Subject).filter(Subject.semester == semester)
+    if not _is_admin_teacher(current_teacher):
+        auth_ids = _get_teacher_authorized_subject_ids(db, current_teacher, semester=semester)
+        subjects = subjects_q.filter(Subject.id.in_(auth_ids)).all() if auth_ids else []
+    else:
+        subjects = subjects_q.all()
     responses = []
     for sub in subjects:
         crit = db.query(EligibilityCriteria).filter(
@@ -378,8 +322,17 @@ def update_criteria(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    active_upload = MarksAnalyzerService.get_latest_completed_upload(db)
+    is_admin = _is_admin_teacher(current_teacher)
+    auth_subject_ids = None if is_admin else _get_teacher_authorized_subject_ids(db, current_teacher)
+    active_upload = MarksAnalyzerService.get_latest_completed_upload(
+        db, teacher_id=current_teacher.id, allow_global_fallback=is_admin
+    )
     for u in criteria_updates:
+        if not is_admin and u.subject_id not in auth_subject_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="You are not authorized to modify criteria for another teacher's subject."
+            )
         if u.max_marks <= 0:
             raise HTTPException(status_code=400, detail="Maximum marks must be greater than 0.")
         if u.min_marks < 0 or u.min_marks > u.max_marks:
@@ -438,7 +391,12 @@ def get_subjects(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    subjects = db.query(Subject).filter(Subject.semester == semester).all()
+    subjects_q = db.query(Subject).filter(Subject.semester == semester)
+    if not _is_admin_teacher(current_teacher):
+        auth_ids = _get_teacher_authorized_subject_ids(db, current_teacher, semester=semester)
+        subjects = subjects_q.filter(Subject.id.in_(auth_ids)).all() if auth_ids else []
+    else:
+        subjects = subjects_q.all()
     res = []
     for s in subjects:
         crit = db.query(EligibilityCriteria).filter(
@@ -463,7 +421,13 @@ def export_excel_remedials(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    buffer = ExportService.export_excel(db, semester=semester, subject_code=subject)
+    buffer = ExportService.export_excel(
+        db,
+        semester=semester,
+        subject_code=subject,
+        teacher_id=current_teacher.id,
+        allow_global_fallback=_is_admin_teacher(current_teacher),
+    )
     filename = f"Remedial_Students_List_Sem_{semester}.xlsx"
     return StreamingResponse(
         buffer,
@@ -478,7 +442,13 @@ def export_pdf_remedials(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    buffer = ExportService.export_pdf(db, semester=semester, subject_code=subject)
+    buffer = ExportService.export_pdf(
+        db,
+        semester=semester,
+        subject_code=subject,
+        teacher_id=current_teacher.id,
+        allow_global_fallback=_is_admin_teacher(current_teacher),
+    )
     filename = f"Remedial_Students_List_Sem_{semester}.pdf"
     return StreamingResponse(
         buffer,

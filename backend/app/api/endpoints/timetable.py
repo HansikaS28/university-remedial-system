@@ -2,7 +2,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.models.models import RemedialClass, Subject, Teacher, User, Student, RemedialEnrollment
+from app.models.models import RemedialClass, Subject, Teacher, User
 from app.schemas.schemas import (
     RemedialClassCreate,
     RemedialClassUpdate,
@@ -14,6 +14,21 @@ from app.services.timetable_service import TimetableService
 
 router = APIRouter()
 
+
+def _is_admin_user(user: User) -> bool:
+    return bool(user.is_admin or user.role == "ADMIN")
+
+
+def _ensure_class_owner_or_admin(rem_class: RemedialClass, current_teacher: Teacher) -> None:
+    if _is_admin_user(current_teacher.user):
+        return
+    if rem_class.teacher_id != current_teacher.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to modify another faculty member's remedial schedule."
+        )
+
+
 @router.get("", response_model=List[RemedialClassResponse])
 def get_schedules(
     semester: int = Query(5, ge=1, le=8),
@@ -22,7 +37,6 @@ def get_schedules(
 ):
     query = db.query(RemedialClass).join(Subject).filter(Subject.semester == semester)
 
-    # If student, require password change completion first and show ONLY published classes
     if current_user.role == "STUDENT":
         if current_user.must_change_password:
             raise HTTPException(
@@ -30,31 +44,18 @@ def get_schedules(
                 detail="Password change required before accessing student portal."
             )
         query = query.filter(RemedialClass.is_published == True)
+    elif current_user.role == "TEACHER" and not _is_admin_user(current_user):
+        teacher = current_user.teacher_profile
+        if not teacher or teacher.approval_status != "APPROVED":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Teacher account is not approved."
+            )
+        query = query.filter(RemedialClass.teacher_id == teacher.id)
 
     classes = query.order_by(RemedialClass.session_date.asc(), RemedialClass.start_time.asc()).all()
+    return [TimetableService.serialize_class(db, c) for c in classes]
 
-    results = []
-    for c in classes:
-        enrolled_count = db.query(RemedialEnrollment).filter(
-            RemedialEnrollment.remedial_class_id == c.id
-        ).count()
-
-        results.append(RemedialClassResponse(
-            id=c.id,
-            subject_id=c.subject_id,
-            subject_code=c.subject.code,
-            subject_name=c.subject.name,
-            faculty_name=c.faculty_name,
-            session_date=c.session_date,
-            start_time=c.start_time,
-            end_time=c.end_time,
-            classroom=c.classroom,
-            additional_instructions=c.additional_instructions,
-            is_published=c.is_published,
-            enrolled_student_count=enrolled_count,
-            created_at=c.created_at
-        ))
-    return results
 
 @router.post("/check-conflicts", response_model=ConflictWarning)
 def check_conflicts(
@@ -63,15 +64,26 @@ def check_conflicts(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    return TimetableService.check_conflicts(
-        db=db,
-        session_date=data.session_date,
-        start_time_str=data.start_time,
-        end_time_str=data.end_time,
-        classroom=data.classroom,
-        faculty_name=data.faculty_name,
-        exclude_id=exclude_id
+    target_teacher_id = (
+        data.teacher_id if (_is_admin_user(current_teacher.user) and data.teacher_id) else current_teacher.id
     )
+    target_faculty = (data.faculty_name or "").strip() or current_teacher.name
+    try:
+        return TimetableService.check_conflicts(
+            db=db,
+            session_date=data.session_date,
+            start_time_str=data.start_time,
+            end_time_str=data.end_time,
+            classroom=data.classroom,
+            faculty_name=target_faculty,
+            subject_id=data.subject_id,
+            teacher_id=target_teacher_id,
+            exclude_id=exclude_id,
+            strict_validate=True,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 
 @router.post("", response_model=RemedialClassResponse)
 def create_schedule(
@@ -80,64 +92,33 @@ def create_schedule(
     current_teacher: Teacher = Depends(get_current_teacher),
     db: Session = Depends(get_db)
 ):
-    # Check subject
-    subject = db.query(Subject).filter(Subject.id == data.subject_id).first()
-    if not subject:
-        raise HTTPException(status_code=404, detail="Subject not found")
+    assigned_teacher = current_teacher
+    if _is_admin_user(current_teacher.user) and data.teacher_id is not None:
+        chosen = db.query(Teacher).filter(
+            Teacher.id == data.teacher_id,
+            Teacher.approval_status == "APPROVED",
+        ).first()
+        if not chosen:
+            raise HTTPException(status_code=404, detail="Selected approved teacher not found")
+        assigned_teacher = chosen
 
-    # Conflict check
-    conflict = TimetableService.check_conflicts(
-        db=db,
-        session_date=data.session_date,
-        start_time_str=data.start_time,
-        end_time_str=data.end_time,
-        classroom=data.classroom,
-        faculty_name=data.faculty_name
-    )
-
-    if conflict.has_conflict and not force:
-        raise HTTPException(
-            status_code=409,
-            detail=f"{conflict.conflict_type}: {conflict.message}"
+    try:
+        return TimetableService.create_class_schedule(
+            db=db,
+            data=data,
+            assigned_teacher=assigned_teacher,
+            allow_conflict_override=False,
         )
+    except LookupError as e:
+        db.rollback()
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except PermissionError as e:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(e))
 
-    rem_class = RemedialClass(
-        subject_id=data.subject_id,
-        teacher_id=current_teacher.id,
-        faculty_name=data.faculty_name,
-        session_date=data.session_date,
-        start_time=data.start_time,
-        end_time=data.end_time,
-        classroom=data.classroom,
-        additional_instructions=data.additional_instructions,
-        is_published=data.is_published
-    )
-    db.add(rem_class)
-    db.commit()
-    db.refresh(rem_class)
-
-    # Automatically enroll remedial students
-    TimetableService.sync_remedial_enrollments(db, rem_class)
-
-    enrolled_count = db.query(RemedialEnrollment).filter(
-        RemedialEnrollment.remedial_class_id == rem_class.id
-    ).count()
-
-    return RemedialClassResponse(
-        id=rem_class.id,
-        subject_id=rem_class.subject_id,
-        subject_code=subject.code,
-        subject_name=subject.name,
-        faculty_name=rem_class.faculty_name,
-        session_date=rem_class.session_date,
-        start_time=rem_class.start_time,
-        end_time=rem_class.end_time,
-        classroom=rem_class.classroom,
-        additional_instructions=rem_class.additional_instructions,
-        is_published=rem_class.is_published,
-        enrolled_student_count=enrolled_count,
-        created_at=rem_class.created_at
-    )
 
 @router.put("/{class_id}", response_model=RemedialClassResponse)
 def update_schedule(
@@ -151,56 +132,40 @@ def update_schedule(
     if not rem_class:
         raise HTTPException(status_code=404, detail="Remedial class not found")
 
-    target_date = data.session_date or rem_class.session_date
-    target_start = data.start_time or rem_class.start_time
-    target_end = data.end_time or rem_class.end_time
-    target_room = data.classroom or rem_class.classroom
-    target_faculty = data.faculty_name or rem_class.faculty_name
+    _ensure_class_owner_or_admin(rem_class, current_teacher)
 
-    conflict = TimetableService.check_conflicts(
-        db=db,
-        session_date=target_date,
-        start_time_str=target_start,
-        end_time_str=target_end,
-        classroom=target_room,
-        faculty_name=target_faculty,
-        exclude_id=rem_class.id
-    )
+    reassigned_teacher = None
+    if data.teacher_id is not None:
+        if not _is_admin_user(current_teacher.user) and data.teacher_id != current_teacher.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Only administrators can reassign remedial classes to another faculty member."
+            )
+        reassigned_teacher = db.query(Teacher).filter(
+            Teacher.id == data.teacher_id,
+            Teacher.approval_status == "APPROVED",
+        ).first()
+        if not reassigned_teacher:
+            raise HTTPException(status_code=404, detail="Selected approved teacher not found")
 
-    if conflict.has_conflict and not force:
-        raise HTTPException(
-            status_code=409,
-            detail=f"{conflict.conflict_type}: {conflict.message}"
+    try:
+        return TimetableService.update_class_schedule(
+            db=db,
+            rem_class=rem_class,
+            data=data,
+            reassigned_teacher=reassigned_teacher,
+            allow_conflict_override=False,
         )
+    except LookupError as e:
+        db.rollback()
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except PermissionError as e:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(e))
 
-    for field, val in data.model_dump(exclude_unset=True).items():
-        setattr(rem_class, field, val)
-
-    db.commit()
-    db.refresh(rem_class)
-
-    # Re-sync enrollments
-    TimetableService.sync_remedial_enrollments(db, rem_class)
-
-    enrolled_count = db.query(RemedialEnrollment).filter(
-        RemedialEnrollment.remedial_class_id == rem_class.id
-    ).count()
-
-    return RemedialClassResponse(
-        id=rem_class.id,
-        subject_id=rem_class.subject_id,
-        subject_code=rem_class.subject.code,
-        subject_name=rem_class.subject.name,
-        faculty_name=rem_class.faculty_name,
-        session_date=rem_class.session_date,
-        start_time=rem_class.start_time,
-        end_time=rem_class.end_time,
-        classroom=rem_class.classroom,
-        additional_instructions=rem_class.additional_instructions,
-        is_published=rem_class.is_published,
-        enrolled_student_count=enrolled_count,
-        created_at=rem_class.created_at
-    )
 
 @router.post("/{class_id}/publish")
 def toggle_publish(
@@ -212,6 +177,8 @@ def toggle_publish(
     if not rem_class:
         raise HTTPException(status_code=404, detail="Remedial class not found")
 
+    _ensure_class_owner_or_admin(rem_class, current_teacher)
+
     rem_class.is_published = not rem_class.is_published
     db.commit()
     return {
@@ -219,6 +186,7 @@ def toggle_publish(
         "is_published": rem_class.is_published,
         "message": f"Schedule {'published' if rem_class.is_published else 'unpublished'} successfully"
     }
+
 
 @router.delete("/{class_id}")
 def delete_schedule(
@@ -229,6 +197,8 @@ def delete_schedule(
     rem_class = db.query(RemedialClass).filter(RemedialClass.id == class_id).first()
     if not rem_class:
         raise HTTPException(status_code=404, detail="Remedial class not found")
+
+    _ensure_class_owner_or_admin(rem_class, current_teacher)
 
     db.delete(rem_class)
     db.commit()
