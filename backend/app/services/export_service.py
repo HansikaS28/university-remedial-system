@@ -46,21 +46,23 @@ class ExportService:
             if consolidated.records:
                 rows = [
                     {
-                        "USN": r.usn,
                         "Student Name": r.student_name,
-                        "Department": r.department,
-                        "Semester": r.semester,
-                        "Subject Code": r.subject_code,
-                        "Subject Name": r.subject_name,
+                        "USN": r.usn,
+                        "Subject": (
+                            f"{r.subject_code} - {r.subject_name}"
+                            if r.subject_code and r.subject_code != r.subject_name
+                            else r.subject_name
+                        ),
+                        "Assigned Teacher / Faculty Name": r.faculty_name or "Not Assigned",
+                        "Remedial Date": r.session_date or "Not Assigned",
+                        "Day": r.session_day or "Not Assigned",
+                        "Start Time": r.start_time or "Not Assigned",
+                        "End Time": r.end_time or "Not Assigned",
+                        "Room Number": r.room_number or r.classroom or "Not Assigned",
                         "Marks Obtained": r.marks_obtained,
                         "Max Marks": r.max_marks,
                         "Passing Criteria": r.min_criteria,
                         "Deficit": r.deficit,
-                        "Faculty Name": r.faculty_name,
-                        "Remedial Date": r.session_date or "Not Scheduled",
-                        "Day": r.session_day,
-                        "Timing": r.timing,
-                        "Classroom": r.classroom or "-",
                         "Published": "Yes" if r.is_published else "No",
                     }
                     for r in consolidated.records
@@ -70,6 +72,14 @@ class ExportService:
                 pd.DataFrame([{
                     "Notice": "No remedial records match the selected filters."
                 }]).to_excel(writer, sheet_name="University Remedial List", index=False)
+
+            for ws in writer.sheets.values():
+                for col_cells in ws.columns:
+                    max_len = max(
+                        len(str(cell.value)) if cell.value is not None else 0
+                        for cell in col_cells
+                    )
+                    ws.column_dimensions[col_cells[0].column_letter].width = min(max(max_len + 3, 14), 42)
 
         output.seek(0)
         return output

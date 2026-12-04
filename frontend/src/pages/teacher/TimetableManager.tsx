@@ -29,6 +29,7 @@ interface RemedialSchedule {
   start_time: string;
   end_time: string;
   classroom: string;
+  room_number?: string | null;
   additional_instructions?: string;
   is_published: boolean;
   enrolled_student_count: number;
@@ -54,7 +55,7 @@ export const TimetableManager: React.FC = () => {
   const [sessionDate, setSessionDate] = useState('2026-12-05');
   const [startTime, setStartTime] = useState('10:00 AM');
   const [endTime, setEndTime] = useState('11:00 AM');
-  const [classroom, setClassroom] = useState('Room 204');
+  const [classroom, setClassroom] = useState('');
   const [instructions, setInstructions] = useState('');
   const [isPublished, setIsPublished] = useState(true);
 
@@ -105,6 +106,7 @@ export const TimetableManager: React.FC = () => {
           start_time: startTime.trim(),
           end_time: endTime.trim(),
           classroom: classroom.trim(),
+          room_number: classroom.trim(),
           additional_instructions: instructions,
           is_published: isPublished,
         });
@@ -126,7 +128,7 @@ export const TimetableManager: React.FC = () => {
     setSessionDate('2026-12-05');
     setStartTime('10:00 AM');
     setEndTime('11:00 AM');
-    setClassroom('Room 204');
+    setClassroom('');
     setInstructions('');
     setIsPublished(true);
     setConflict(null);
@@ -141,7 +143,7 @@ export const TimetableManager: React.FC = () => {
     setSessionDate(item.session_date);
     setStartTime(item.start_time);
     setEndTime(item.end_time);
-    setClassroom(item.classroom);
+    setClassroom(item.room_number || item.classroom);
     setInstructions(item.additional_instructions || '');
     setIsPublished(item.is_published);
     setConflict(null);
@@ -150,8 +152,12 @@ export const TimetableManager: React.FC = () => {
   };
 
   const handleSaveSchedule = async () => {
-    setSubmitting(true);
     setErrorMsg(null);
+    if (!classroom.trim()) {
+      setErrorMsg('Please enter a room number.');
+      return;
+    }
+    setSubmitting(true);
 
     try {
       const payload = {
@@ -161,6 +167,7 @@ export const TimetableManager: React.FC = () => {
         start_time: startTime.trim(),
         end_time: endTime.trim(),
         classroom: classroom.trim(),
+        room_number: classroom.trim(),
         additional_instructions: instructions.trim(),
         is_published: isPublished,
       };
@@ -261,7 +268,7 @@ export const TimetableManager: React.FC = () => {
               </div>
               <div className="flex items-center space-x-2">
                 <MapPin className="w-4 h-4 text-slate-400" />
-                <span>Classroom: <b>{item.classroom}</b></span>
+                <span>Room Number: <b>{item.room_number || item.classroom}</b></span>
               </div>
               <div className="flex items-center space-x-2">
                 <User className="w-4 h-4 text-slate-400" />
@@ -377,12 +384,12 @@ export const TimetableManager: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Classroom / Room Number</label>
+                <label className="block font-semibold text-slate-700 mb-1">Room Number</label>
                 <input
                   type="text"
                   value={classroom}
                   onChange={(e) => setClassroom(e.target.value)}
-                  placeholder="Room 204"
+                  placeholder="e.g. Room 204"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
                 />
               </div>

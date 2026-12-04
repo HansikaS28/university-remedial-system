@@ -245,7 +245,8 @@ class RemedialClassBase(BaseModel):
     session_date: str # YYYY-MM-DD
     start_time: str # "10:00 AM" or "10:00"
     end_time: str # "11:00 AM" or "11:00"
-    classroom: str
+    classroom: str = ""
+    room_number: Optional[str] = None
     additional_instructions: Optional[str] = None
     is_published: bool = False
 
@@ -260,6 +261,7 @@ class RemedialClassUpdate(BaseModel):
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     classroom: Optional[str] = None
+    room_number: Optional[str] = None
     additional_instructions: Optional[str] = None
     is_published: Optional[bool] = None
 
@@ -315,14 +317,15 @@ class ConsolidatedRemedialRecord(BaseModel):
     min_criteria: float
     deficit: float
     teacher_id: Optional[int] = None
-    faculty_name: str
+    faculty_name: str = "Not Assigned"
     remedial_class_id: Optional[int] = None
     session_date: Optional[str] = None
-    session_day: str = "Not Scheduled"
-    start_time: Optional[str] = None
-    end_time: Optional[str] = None
-    timing: str = "Not Scheduled"
-    classroom: Optional[str] = None
+    session_day: str = "Not Assigned"
+    start_time: Optional[str] = "Not Assigned"
+    end_time: Optional[str] = "Not Assigned"
+    timing: str = "Not Assigned"
+    classroom: Optional[str] = "Not Assigned"
+    room_number: str = "Not Assigned"
     is_published: bool = False
 
 class ConsolidatedRemedialResponse(BaseModel):

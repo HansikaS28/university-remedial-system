@@ -61,6 +61,7 @@ interface DashboardStats {
     start_time: string;
     end_time: string;
     classroom: string;
+    room_number?: string;
     is_published: boolean;
     enrolled_student_count: number;
   }>;
@@ -378,7 +379,7 @@ export const TeacherDashboard: React.FC = () => {
                   {cls.session_date} ({cls.session_day || '-'}) &bull; {cls.start_time} - {cls.end_time}
                 </div>
                 <div className="text-slate-500">
-                  Room: <b>{cls.classroom}</b> &bull; Enrolled: <b>{cls.enrolled_student_count}</b>
+                  Room: <b>{cls.room_number || cls.classroom || 'Not Assigned'}</b> &bull; Enrolled: <b>{cls.enrolled_student_count}</b>
                 </div>
               </div>
             ))}

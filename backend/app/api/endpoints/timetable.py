@@ -10,7 +10,7 @@ from app.schemas.schemas import (
     ConflictWarning
 )
 from app.api.deps import get_current_user, get_current_teacher
-from app.services.timetable_service import TimetableService
+from app.services.timetable_service import TimetableService, resolve_room_input
 
 router = APIRouter()
 
@@ -69,12 +69,17 @@ def check_conflicts(
     )
     target_faculty = (data.faculty_name or "").strip() or current_teacher.name
     try:
+        resolved_room = resolve_room_input(
+            classroom=data.classroom,
+            room_number=data.room_number,
+            required=False,
+        )
         return TimetableService.check_conflicts(
             db=db,
             session_date=data.session_date,
             start_time_str=data.start_time,
             end_time_str=data.end_time,
-            classroom=data.classroom,
+            classroom=resolved_room,
             faculty_name=target_faculty,
             subject_id=data.subject_id,
             teacher_id=target_teacher_id,

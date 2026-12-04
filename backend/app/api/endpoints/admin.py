@@ -24,7 +24,7 @@ from app.schemas.schemas import (
 )
 from app.api.deps import get_current_admin
 from app.services.marks_analyzer import MarksAnalyzerService
-from app.services.timetable_service import TimetableService
+from app.services.timetable_service import TimetableService, resolve_room_input
 from app.services.export_service import ExportService
 
 router = APIRouter()
@@ -413,12 +413,17 @@ def check_admin_timetable_conflicts(
         resolved_faculty = resolved_faculty or teacher.name
 
     try:
+        resolved_room = resolve_room_input(
+            classroom=data.classroom,
+            room_number=data.room_number,
+            required=False,
+        )
         return TimetableService.check_conflicts(
             db=db,
             session_date=data.session_date,
             start_time_str=data.start_time,
             end_time_str=data.end_time,
-            classroom=data.classroom,
+            classroom=resolved_room,
             faculty_name=resolved_faculty,
             subject_id=data.subject_id,
             teacher_id=data.teacher_id,

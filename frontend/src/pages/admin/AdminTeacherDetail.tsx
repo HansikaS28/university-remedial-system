@@ -106,6 +106,7 @@ interface TeacherDashboardPayload {
     start_time: string;
     end_time: string;
     classroom: string;
+    room_number?: string | null;
     is_published: boolean;
     enrolled_student_count: number;
   }>;
@@ -301,7 +302,7 @@ export const AdminTeacherDetail: React.FC = () => {
                     </span>
                     <span className="inline-flex items-center space-x-1">
                       <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                      <span>{c.classroom}</span>
+                      <span>Room: {c.room_number || c.classroom || 'Not Assigned'}</span>
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500">Enrolled remedial students: <b>{c.enrolled_student_count}</b></div>

@@ -49,3 +49,43 @@ test('Sidebar.tsx includes Admin Monitoring, Consolidated List, and Centralized 
     assert.ok(sidebarSource.includes(navPath), `Missing Admin nav link in Sidebar.tsx: ${navPath}`);
   }
 });
+
+test('ConsolidatedRemedialList and AdminTimetable expose all required schedule & room columns', () => {
+  const consolidatedSrc = fs.readFileSync(
+    path.join(srcRoot, 'pages/admin/ConsolidatedRemedialList.tsx'),
+    'utf-8'
+  );
+  const adminTtSrc = fs.readFileSync(
+    path.join(srcRoot, 'pages/admin/AdminTimetable.tsx'),
+    'utf-8'
+  );
+
+  for (const colHeader of [
+    'Student Name',
+    'USN',
+    'Subject',
+    'Assigned Teacher / Faculty Name',
+    'Remedial Date',
+    'Day',
+    'Start Time',
+    'End Time',
+    'Room Number',
+    'Not Assigned',
+  ]) {
+    assert.ok(
+      consolidatedSrc.includes(colHeader),
+      `Missing required column/label in ConsolidatedRemedialList.tsx: ${colHeader}`
+    );
+  }
+
+  assert.ok(adminTtSrc.includes('Room Number'), 'AdminTimetable.tsx must label Room Number clearly');
+  assert.ok(adminTtSrc.includes('room_number'), 'AdminTimetable.tsx must handle room_number updates');
+
+  const teacherTtSrc = fs.readFileSync(
+    path.join(srcRoot, 'pages/teacher/TimetableManager.tsx'),
+    'utf-8'
+  );
+  assert.ok(!teacherTtSrc.includes("useState('Room 204')"), 'TimetableManager.tsx must not default state to Room 204');
+  assert.ok(!teacherTtSrc.includes("setClassroom('Room 204')"), 'TimetableManager.tsx must not prefill Room 204');
+  assert.ok(teacherTtSrc.includes('Please enter a room number.'), 'TimetableManager.tsx must require explicit room number');
+});

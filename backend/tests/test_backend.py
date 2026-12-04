@@ -2016,6 +2016,17 @@ def test_consolidated_university_remedial_list_filters_and_excel_export():
             finally:
                 db_s.close()
 
+            # Verify unassigned remedial row displays "Not Assigned" BEFORE any timetable exists
+            pre_res = c.get("/api/v1/admin/remedial-list?semester=5", headers=adm_h)
+            assert pre_res.status_code == 200
+            pre_rec = pre_res.json()["records"][0]
+            assert pre_rec["faculty_name"] == "Not Assigned"
+            assert pre_rec["session_date"] is None
+            assert pre_rec["session_day"] == "Not Assigned"
+            assert pre_rec["start_time"] == "Not Assigned"
+            assert pre_rec["end_time"] == "Not Assigned"
+            assert pre_rec["room_number"] == "Not Assigned"
+
             # Schedule non-overlapping classes for DBMS (Saturday 2026-12-12) and CN (Sunday 2026-12-13)
             assert c.post("/api/v1/admin/timetable", headers=adm_h, json={
                 "subject_id": dbms_id, "teacher_id": t1_id, "faculty_name": "Prof. Priya",
@@ -2034,9 +2045,15 @@ def test_consolidated_university_remedial_list_filters_and_excel_export():
             data = all_res.json()
             assert data["unique_student_count"] == 2
             assert data["total_remedial_assignments"] == 3
-            pairs = {(r["usn"], r["subject_code"]): (r["faculty_name"], r["session_date"], r["session_day"], r["timing"]) for r in data["records"]}
-            assert pairs[("1AB23CS401", "DBMS")] == ("Prof. Priya", "2026-12-12", "Saturday", "10:00 AM - 11:00 AM")
-            assert pairs[("1AB23CS401", "CN")] == ("Prof. Arjun", "2026-12-13", "Sunday", "02:00 PM - 03:00 PM")
+            pairs = {
+                (r["usn"], r["subject_code"]): (
+                    r["faculty_name"], r["session_date"], r["session_day"],
+                    r["start_time"], r["end_time"], r["room_number"]
+                )
+                for r in data["records"]
+            }
+            assert pairs[("1AB23CS401", "DBMS")] == ("Prof. Priya", "2026-12-12", "Saturday", "10:00 AM", "11:00 AM", "Room 101")
+            assert pairs[("1AB23CS401", "CN")] == ("Prof. Arjun", "2026-12-13", "Sunday", "02:00 PM", "03:00 PM", "Room 102")
             assert pairs[("1AB23CS402", "DBMS")][0] == "Prof. Priya"
 
             # Filters
@@ -2053,7 +2070,7 @@ def test_consolidated_university_remedial_list_filters_and_excel_export():
             by_date = c.get("/api/v1/admin/remedial-list?semester=5&date=2026-12-13", headers=adm_h).json()
             assert by_date["total_remedial_assignments"] == 1
 
-            # Excel export
+            # Excel export includes all 9 required columns with real timetable metadata
             xl = c.get("/api/v1/admin/remedial-list/export/excel?semester=5", headers=adm_h)
             assert xl.status_code == 200
             df_sum = pd.read_excel(io.BytesIO(xl.content), sheet_name="Summary")
@@ -2061,7 +2078,23 @@ def test_consolidated_university_remedial_list_filters_and_excel_export():
             assert int(df_sum["Unique Remedial Students"].iloc[0]) == 2
             assert int(df_sum["Total Subject-Wise Assignments"].iloc[0]) == 3
             assert len(df_list) == 3
+            required_cols = [
+                "Student Name",
+                "USN",
+                "Subject",
+                "Assigned Teacher / Faculty Name",
+                "Remedial Date",
+                "Day",
+                "Start Time",
+                "End Time",
+                "Room Number",
+            ]
+            for col in required_cols:
+                assert col in df_list.columns, f"Missing required Excel column: {col}"
             assert set(df_list["Day"]) == {"Saturday", "Sunday"}
+            assert set(df_list["Room Number"]) == {"Room 101", "Room 102"}
+            assert set(df_list["Start Time"]) == {"10:00 AM", "02:00 PM"}
+            assert set(df_list["End Time"]) == {"11:00 AM", "03:00 PM"}
     finally:
         app.dependency_overrides.clear()
 
@@ -2181,9 +2214,10 @@ def test_centralized_timetable_reassignment_and_overlap_conflicts():
             finally:
                 db_v.close()
 
-            # 3. Admin reassigns DBMS from Prof. One to Prof. Two and moves to Monday 2026-12-14 09:00 AM - 10:00 AM
+            # 3. Admin reassigns DBMS from Prof. One to Prof. Two, updates Room Number to Lab 305, and moves to Monday 2026-12-14 09:00 AM - 10:00 AM
             reassigned = c.put(f"/api/v1/admin/timetable/{cls1_id}", headers=adm_h, json={
                 "teacher_id": t2_id,
+                "room_number": "Lab 305",
                 "session_date": "2026-12-14",
                 "start_time": "09:00 AM",
                 "end_time": "10:00 AM",
@@ -2192,16 +2226,77 @@ def test_centralized_timetable_reassignment_and_overlap_conflicts():
             r_data = reassigned.json()
             assert r_data["teacher_id"] == t2_id
             assert r_data["faculty_name"] == "Prof. Two"
+            assert r_data["room_number"] == "Lab 305"
+            assert r_data["classroom"] == "Lab 305"
             assert r_data["session_date"] == "2026-12-14"
             assert r_data["session_day"] == "Monday"
 
-            # Verify reflected in Teacher dashboards & timetables, and Teacher 1 cannot edit reassigned class
+            # Verify reflected in Teacher dashboards, Consolidated list, Excel export (plus "Not Assigned" for CN/ADA),
+            # and Teacher 1 cannot edit reassigned class
             t1_tt = c.get("/api/v1/timetable?semester=5", headers=t1_h).json()
             t2_tt = c.get("/api/v1/timetable?semester=5", headers=t2_h).json()
             t2_dash = c.get("/api/v1/teacher/dashboard?semester=5", headers=t2_h).json()
             assert len(t1_tt) == 0
-            assert len(t2_tt) == 1 and t2_tt[0]["id"] == cls1_id and t2_tt[0]["session_day"] == "Monday"
-            assert len(t2_dash["assigned_classes"]) == 1 and t2_dash["assigned_classes"][0]["faculty_name"] == "Prof. Two"
+            assert len(t2_tt) == 1 and t2_tt[0]["id"] == cls1_id and t2_tt[0]["room_number"] == "Lab 305"
+            assert len(t2_dash["assigned_classes"]) == 1 and t2_dash["assigned_classes"][0]["room_number"] == "Lab 305"
+
+            cons_after = c.get("/api/v1/admin/remedial-list?semester=5", headers=adm_h).json()
+            by_code = {rec["subject_code"]: rec for rec in cons_after["records"]}
+            assert by_code["DBMS"]["room_number"] == "Lab 305"
+            assert by_code["DBMS"]["faculty_name"] == "Prof. Two"
+            assert by_code["DBMS"]["start_time"] == "09:00 AM"
+            assert by_code["DBMS"]["end_time"] == "10:00 AM"
+            assert by_code["CN"]["faculty_name"] == "Not Assigned"
+            assert by_code["CN"]["room_number"] == "Not Assigned"
+            assert by_code["CN"]["start_time"] == "Not Assigned"
+            assert by_code["CN"]["end_time"] == "Not Assigned"
+            assert by_code["CN"]["session_day"] == "Not Assigned"
+
+            import io
+            import pandas as pd
+            xl2 = c.get("/api/v1/admin/remedial-list/export/excel?semester=5", headers=adm_h)
+            assert xl2.status_code == 200
+            df2 = pd.read_excel(io.BytesIO(xl2.content), sheet_name="University Remedial List")
+            dbms_row = df2[df2["Subject"] == "DBMS"].iloc[0]
+            cn_row = df2[df2["Subject"] == "CN"].iloc[0]
+            assert dbms_row["Room Number"] == "Lab 305"
+            assert dbms_row["Assigned Teacher / Faculty Name"] == "Prof. Two"
+            assert cn_row["Room Number"] == "Not Assigned"
+            assert cn_row["Assigned Teacher / Faculty Name"] == "Not Assigned"
+            assert cn_row["Remedial Date"] == "Not Assigned"
+
+            # Verify room_number / classroom alias synchronization and mismatch rejection (400)
+            mismatch_chk = c.post("/api/v1/admin/timetable/check-conflicts", headers=adm_h, json={
+                "subject_id": ada_id, "teacher_id": t2_id, "faculty_name": "Prof. Two",
+                "session_date": "2026-12-15", "start_time": "10:00 AM", "end_time": "11:00 AM",
+                "classroom": "Room 101", "room_number": "Lab 999", "is_published": True,
+            })
+            assert mismatch_chk.status_code == 400
+            mismatch_create = c.post("/api/v1/admin/timetable", headers=adm_h, json={
+                "subject_id": ada_id, "teacher_id": t2_id, "faculty_name": "Prof. Two",
+                "session_date": "2026-12-15", "start_time": "10:00 AM", "end_time": "11:00 AM",
+                "classroom": "Room 101", "room_number": "Lab 999", "is_published": True,
+            })
+            assert mismatch_create.status_code == 400
+            mismatch_update = c.put(f"/api/v1/admin/timetable/{cls1_id}", headers=adm_h, json={
+                "classroom": "Room 101", "room_number": "Lab 999",
+            })
+            assert mismatch_update.status_code == 400
+            empty_both_update = c.put(f"/api/v1/admin/timetable/{cls1_id}", headers=adm_h, json={
+                "classroom": "", "room_number": "",
+            })
+            assert empty_both_update.status_code == 400
+
+            # Safe empty-optional fallback when only one of classroom or room_number is non-empty
+            safe_create = c.post("/api/v1/admin/timetable", headers=adm_h, json={
+                "subject_id": ada_id, "teacher_id": t2_id, "faculty_name": "Prof. Two",
+                "session_date": "2026-12-15", "start_time": "10:00 AM", "end_time": "11:00 AM",
+                "classroom": "Room 405", "room_number": "", "is_published": True,
+            })
+            assert safe_create.status_code == 200
+            assert safe_create.json()["classroom"] == "Room 405"
+            assert safe_create.json()["room_number"] == "Room 405"
+
             assert c.put(f"/api/v1/timetable/{cls1_id}", headers=t1_h, json={"classroom": "Room 999"}).status_code == 403
     finally:
         app.dependency_overrides.clear()

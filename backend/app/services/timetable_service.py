@@ -59,6 +59,24 @@ def times_overlap(start1: time, end1: time, start2: time, end2: time) -> bool:
     return start1 < end2 and start2 < end1
 
 
+def resolve_room_input(
+    classroom: Optional[str] = None,
+    room_number: Optional[str] = None,
+    required: bool = False,
+) -> str:
+    """Resolve classroom/room_number aliases and reject mismatched non-empty values."""
+    c_val = (classroom or "").strip() if classroom is not None else ""
+    r_val = (room_number or "").strip() if room_number is not None else ""
+    if c_val and r_val and c_val != r_val:
+        raise ValueError(
+            "Conflicting room values: 'classroom' and 'room_number' must match when both are provided."
+        )
+    resolved = r_val or c_val
+    if required and not resolved:
+        raise ValueError("Room number is required.")
+    return resolved
+
+
 class TimetableService:
     @staticmethod
     def get_subject_remedial_student_ids(
@@ -319,6 +337,7 @@ class TimetableService:
         enrolled_count = db.query(RemedialEnrollment).filter(
             RemedialEnrollment.remedial_class_id == rem_class.id
         ).count()
+        room_val = (rem_class.classroom or "").strip() or "Not Assigned"
         return RemedialClassResponse(
             id=rem_class.id,
             subject_id=rem_class.subject_id,
@@ -330,7 +349,8 @@ class TimetableService:
             session_day=MarksAnalyzerService.get_day_of_week(rem_class.session_date),
             start_time=rem_class.start_time,
             end_time=rem_class.end_time,
-            classroom=rem_class.classroom,
+            classroom=room_val,
+            room_number=room_val,
             additional_instructions=rem_class.additional_instructions,
             is_published=rem_class.is_published,
             enrolled_student_count=enrolled_count,
@@ -356,6 +376,12 @@ class TimetableService:
         if not resolved_faculty_name:
             raise ValueError("Faculty name is required.")
 
+        resolved_room = resolve_room_input(
+            classroom=data.classroom,
+            room_number=data.room_number,
+            required=True,
+        )
+
         clean_date, _, _ = validate_schedule_slot(
             data.session_date, data.start_time, data.end_time
         )
@@ -365,7 +391,7 @@ class TimetableService:
             session_date=clean_date,
             start_time_str=data.start_time,
             end_time_str=data.end_time,
-            classroom=data.classroom,
+            classroom=resolved_room,
             faculty_name=resolved_faculty_name,
             subject_id=subject.id,
             teacher_id=resolved_teacher_id,
@@ -382,7 +408,7 @@ class TimetableService:
             session_date=clean_date,
             start_time=data.start_time.strip(),
             end_time=data.end_time.strip(),
-            classroom=data.classroom.strip(),
+            classroom=resolved_room,
             additional_instructions=data.additional_instructions,
             is_published=data.is_published,
         )
@@ -403,6 +429,15 @@ class TimetableService:
         allow_conflict_override: bool = False,
     ) -> RemedialClassResponse:
         updates = data.model_dump(exclude_unset=True)
+        if "classroom" in updates or "room_number" in updates:
+            has_c = "classroom" in updates
+            has_r = "room_number" in updates
+            resolved_room = resolve_room_input(
+                classroom=updates.get("classroom") if has_c else None,
+                room_number=updates.pop("room_number") if has_r else None,
+                required=True,
+            )
+            updates["classroom"] = resolved_room
 
         target_subject_id = updates.get("subject_id", rem_class.subject_id)
         subject = db.query(Subject).filter(Subject.id == target_subject_id).first()
@@ -421,7 +456,9 @@ class TimetableService:
         target_date = updates.get("session_date", rem_class.session_date)
         target_start = updates.get("start_time", rem_class.start_time)
         target_end = updates.get("end_time", rem_class.end_time)
-        target_room = updates.get("classroom", rem_class.classroom)
+        target_room = (updates.get("classroom", rem_class.classroom) or "").strip()
+        if not target_room:
+            raise ValueError("Room number is required.")
 
         clean_date, _, _ = validate_schedule_slot(target_date, target_start, target_end)
 

@@ -56,9 +56,9 @@ class MarksAnalyzerService:
 
     @staticmethod
     def get_day_of_week(session_date: Optional[str]) -> str:
-        """Return day name (e.g. 'Saturday') for YYYY-MM-DD dates, or '-' when missing/invalid."""
-        if not session_date:
-            return "Not Scheduled"
+        """Return day name (e.g. 'Saturday') for YYYY-MM-DD dates, or 'Not Assigned' when missing."""
+        if not session_date or not str(session_date).strip():
+            return "Not Assigned"
         try:
             return datetime.strptime(session_date.strip(), "%Y-%m-%d").strftime("%A")
         except Exception:
@@ -995,6 +995,7 @@ class MarksAnalyzerService:
             enrolled_cnt = db.query(RemedialEnrollment).filter(
                 RemedialEnrollment.remedial_class_id == c.id
             ).count()
+            room_val = (c.classroom or "").strip() or "Not Assigned"
             assigned_classes.append({
                 "id": c.id,
                 "subject_id": c.subject_id,
@@ -1006,7 +1007,8 @@ class MarksAnalyzerService:
                 "session_day": MarksAnalyzerService.get_day_of_week(c.session_date),
                 "start_time": c.start_time,
                 "end_time": c.end_time,
-                "classroom": c.classroom,
+                "classroom": room_val,
+                "room_number": room_val,
                 "is_published": c.is_published,
                 "enrolled_student_count": enrolled_cnt,
             })
@@ -1137,27 +1139,31 @@ class MarksAnalyzerService:
                 rc = published[0] if published else (candidates[0] if candidates else None)
 
             if rc is not None:
-                fac_name = rc.faculty_name or (rc.teacher.name if rc.teacher else "Unassigned")
+                fac_name = (rc.faculty_name or "").strip() or (
+                    rc.teacher.name if rc.teacher else "Not Assigned"
+                )
                 t_id = rc.teacher_id
-                sess_date = rc.session_date
+                sess_date = (rc.session_date or "").strip() or None
                 sess_day = MarksAnalyzerService.get_day_of_week(sess_date)
-                start_t = rc.start_time
-                end_t = rc.end_time
-                timing = f"{start_t} - {end_t}"
-                room = rc.classroom
+                start_t = (rc.start_time or "").strip() or "Not Assigned"
+                end_t = (rc.end_time or "").strip() or "Not Assigned"
+                timing = (
+                    f"{start_t} - {end_t}"
+                    if (rc.start_time and rc.end_time and rc.start_time.strip() and rc.end_time.strip())
+                    else "Not Assigned"
+                )
+                room = (rc.classroom or "").strip() or "Not Assigned"
                 rc_id = rc.id
                 is_pub = bool(rc.is_published)
             else:
-                fac_name = up_teacher.name if up_teacher else (
-                    sub.assigned_teacher.name if sub.assigned_teacher else "Unassigned"
-                )
-                t_id = up_teacher.id if up_teacher else sub.teacher_id
+                fac_name = "Not Assigned"
+                t_id = None
                 sess_date = None
-                sess_day = "Not Scheduled"
-                start_t = None
-                end_t = None
-                timing = "Not Scheduled"
-                room = None
+                sess_day = "Not Assigned"
+                start_t = "Not Assigned"
+                end_t = "Not Assigned"
+                timing = "Not Assigned"
+                room = "Not Assigned"
                 rc_id = None
                 is_pub = False
 
@@ -1188,6 +1194,7 @@ class MarksAnalyzerService:
                 end_time=end_t,
                 timing=timing,
                 classroom=room,
+                room_number=room,
                 is_published=is_pub,
             ))
 
